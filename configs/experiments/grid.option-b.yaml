@@ -1,0 +1,8 @@
+# Lưới đánh giá Option B: 4 cấu hình truy vấn × 4 model sinh = 16 tổ hợp.
+models_file: configs/models.option-b.yaml
+questions: eval/data/qa_1100.jsonl
+retrieval: [R1_bm25, R2_dense, R3_hybrid, R4_hybrid_rerank]
+generators: [generators.small, generators.medium, generators.medium_dense, generators.large]
+judge: judge
+judge_reference: judge_ref
+top_k: [1, 5, 10]

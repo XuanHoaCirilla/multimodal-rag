@@ -1,0 +1,112 @@
+# Option B: tiết kiệm (docs/plan-option-B-tiet-kiem.md)
+# Dùng: RAG_MODELS_FILE=configs/models.option-b.yaml uv run rag models show
+
+providers:
+  google:
+    kind: gemini
+    api_key_env: GEMINI_API_KEY
+    openai_base_url: https://generativelanguage.googleapis.com/v1beta/openai/
+    max_concurrency: 16
+  deepinfra:
+    kind: deepinfra
+    api_key_env: DEEPINFRA_API_KEY
+    base_url: https://api.deepinfra.com/v1
+    openai_base_url: https://api.deepinfra.com/v1/openai
+    max_concurrency: 32
+  openrouter:
+    kind: openai_compatible
+    api_key_env: OPENROUTER_API_KEY
+    openai_base_url: https://openrouter.ai/api/v1
+    max_concurrency: 16
+  openai:
+    kind: openai_compatible
+    api_key_env: OPENAI_API_KEY
+    openai_base_url: https://api.openai.com/v1
+    max_concurrency: 16
+    timeout_s: 600
+  groq:
+    kind: openai_compatible
+    api_key_env: GROQ_API_KEY
+    openai_base_url: https://api.groq.com/openai/v1
+    max_concurrency: 4
+
+aliases:
+  generator: generators.medium
+
+roles:
+  embedding:
+    provider: google
+    model: gemini-embedding-2
+    params:
+      dim: 1536
+      batch_size: 100
+      query_template: "task: question answering | query: {text}"
+      document_template: "title: {title} | text: {text}"
+
+  reranker:
+    provider: deepinfra
+    model: Qwen/Qwen3-Reranker-4B
+    params:
+      top_n: 8
+      instruction: "Given a student's question about course materials, retrieve passages that answer it"
+
+  generators:
+    small:
+      provider: deepinfra
+      model: Qwen/Qwen3.5-4B
+      params: &qwen_deepinfra
+        temperature: 0
+        max_tokens: 1024
+        extra_body: {chat_template_kwargs: {enable_thinking: false}}
+    medium:
+      provider: deepinfra
+      model: Qwen/Qwen3.5-35B-A3B
+      params: *qwen_deepinfra
+    medium_dense:
+      provider: deepinfra
+      model: Qwen/Qwen3.5-27B
+      params: *qwen_deepinfra
+    large:
+      provider: openrouter
+      model: qwen/qwen3.5-122b-a10b
+      params:
+        temperature: 0
+        max_tokens: 1024
+        extra_body: {reasoning: {enabled: false}}
+
+  judge:
+    provider: deepinfra
+    model: openai/gpt-oss-120b
+    params:
+      reasoning_effort: low
+
+  judge_ref:
+    provider: openai
+    model: gpt-6.1-terra
+    params:
+      reasoning_effort: low
+      service_tier: flex
+
+  qa_writer:
+    provider: google
+    model: gemini-3.8-flash
+    params:
+      temperature: 0.7
+
+  captioner:
+    provider: deepinfra
+    model: inclusionAI/Ling-3.0-Flash-VL  # kiểm tra slug; chỉ dùng nếu qua bài thử OCR tiếng Việt
+    params:
+      temperature: 0
+
+  captioner_fallback:
+    provider: google
+    model: gemini-3.1-flash-lite
+    params:
+      temperature: 0
+
+  asr:
+    provider: groq
+    model: whisper-large-v3-turbo
+    params:
+      language: vi

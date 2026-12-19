@@ -1,0 +1,8 @@
+# Lưới đánh giá Option A: 4 cấu hình truy vấn × 3 model sinh = 12 tổ hợp.
+# Model được tham chiếu bằng tên role trong configs/models.yaml, nên đổi model không cần sửa file này.
+models_file: configs/models.yaml
+questions: eval/data/qa_1100.jsonl
+retrieval: [R1_bm25, R2_dense, R3_hybrid, R4_hybrid_rerank]
+generators: [generators.small, generators.medium, generators.large]
+judge: judge
+top_k: [1, 5, 10]

@@ -1,0 +1,14 @@
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/
+.DS_Store
+
+.env
+
+# Học liệu gốc (~19 GB) và mọi thứ sinh ra từ pipeline
+data/
+artifacts/
+models/
+eval/runs/
