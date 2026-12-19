@@ -1,0 +1,50 @@
+# Model chạy offline trên Mac (Apple Silicon, 16 GB) để test code mà không cần API key.
+#   Tải:   HF_TOKEN=... uv run rag local download     (~8,4 GB vào thư mục models/)
+#   Chạy:  uv run rag local serve                      (llama.cpp, mỗi model một cổng)
+#   Dừng:  uv run rag local stop
+# Dùng kèm configs/models.local.yaml. Chạy cả 5 server tốn khoảng 8 GB RAM.
+models_dir: models
+
+downloads:
+  - repo: ggml-org/Qwen3.5-0.8B-GGUF
+    files: [Qwen3.5-0.8B-Q8_0.gguf]
+  - repo: unsloth/Qwen3.5-2B-GGUF
+    files: [Qwen3.5-2B-Q4_K_M.gguf]
+  - repo: ggml-org/Qwen3.5-4B-GGUF
+    files: [Qwen3.5-4B-Q4_K_M.gguf, mmproj-Qwen3.5-4B-Q8_0.gguf]
+  - repo: Qwen/Qwen3-Embedding-0.6B-GGUF
+    files: [Qwen3-Embedding-0.6B-Q8_0.gguf]
+  - repo: ggml-org/Qwen3-Reranker-0.6B-Q8_0-GGUF
+    files: [qwen3-reranker-0.6b-q8_0.gguf]
+  - repo: mlx-community/whisper-large-v3-turbo
+    files: [config.json, weights.safetensors]
+
+# Cổng phải khớp với providers trong configs/models.local.yaml.
+# --ctx-size chia đều cho các slot của --parallel.
+servers:
+  - name: chat-small
+    port: 8081
+    alias: qwen3.5-0.8b
+    model: ggml-org/Qwen3.5-0.8B-GGUF/Qwen3.5-0.8B-Q8_0.gguf
+    args: [--ctx-size, "16384", --parallel, "2"]
+  - name: chat-medium
+    port: 8082
+    alias: qwen3.5-2b
+    model: unsloth/Qwen3.5-2B-GGUF/Qwen3.5-2B-Q4_K_M.gguf
+    args: [--ctx-size, "16384", --parallel, "2"]
+  - name: chat-large
+    port: 8083
+    alias: qwen3.5-4b
+    model: ggml-org/Qwen3.5-4B-GGUF/Qwen3.5-4B-Q4_K_M.gguf
+    mmproj: ggml-org/Qwen3.5-4B-GGUF/mmproj-Qwen3.5-4B-Q8_0.gguf
+    args: [--ctx-size, "16384", --parallel, "2"]
+  - name: embed
+    port: 8090
+    alias: qwen3-embedding-0.6b
+    model: Qwen/Qwen3-Embedding-0.6B-GGUF/Qwen3-Embedding-0.6B-Q8_0.gguf
+    args: [--embedding, --pooling, last, --ctx-size, "8192", --batch-size, "8192", --ubatch-size, "8192"]
+  - name: rerank
+    port: 8091
+    alias: qwen3-reranker-0.6b
+    model: ggml-org/Qwen3-Reranker-0.6B-Q8_0-GGUF/qwen3-reranker-0.6b-q8_0.gguf
+    args: [--rerank, --ctx-size, "8192", --batch-size, "8192", --ubatch-size, "8192"]

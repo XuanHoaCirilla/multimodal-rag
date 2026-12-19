@@ -6,7 +6,7 @@ import yaml
 from rag.core.config import PROJECT_ROOT, load_models_config
 from rag.models import ModelHub
 
-MODEL_FILES = ["configs/models.yaml", "configs/models.option-b.yaml"]
+MODEL_FILES = ["configs/models.yaml", "configs/models.option-b.yaml", "configs/models.local.yaml"]
 GRID_FILES = ["configs/experiments/grid.yaml", "configs/experiments/grid.option-b.yaml"]
 
 

@@ -10,13 +10,16 @@ import typer
 from rich.console import Console
 from rich.table import Table
 
+from rag import local
 from rag.core.config import load_models_config, resolve_models_file
 from rag.models.base import ChatMessage, run_sync
 from rag.models.hub import ModelHub
 
 app = typer.Typer(no_args_is_help=True, help="Trợ lý học tập RAG đa phương thức")
 models_app = typer.Typer(no_args_is_help=True, help="Xem và kiểm tra model của từng role")
+local_app = typer.Typer(no_args_is_help=True, help="Tải và chạy model offline để test")
 app.add_typer(models_app, name="models")
+app.add_typer(local_app, name="local")
 console = Console()
 
 ModelsFile = Annotated[
@@ -93,6 +96,54 @@ def check(
         table.add_row(role, hub.spec(role).model, outcome, f"{time.perf_counter() - started:.1f}s")
     console.print(table)
     raise typer.Exit(code=1 if failed else 0)
+
+
+ServerNames = Annotated[
+    list[str] | None,
+    typer.Argument(help="Tên server trong configs/local-models.yaml; trống = tất cả"),
+]
+
+
+@local_app.command("download")
+def local_download() -> None:
+    """Tải các file model trong configs/local-models.yaml vào models/ (dùng $HF_TOKEN nếu có)."""
+    total = 0
+    for path in local.download(local.load_manifest()):
+        size = path.stat().st_size
+        total += size
+        console.print(
+            f"[green]OK[/green] {path.relative_to(local.PROJECT_ROOT)} ({size / 1e9:.2f} GB)"
+        )
+    console.print(f"Tổng: {total / 1e9:.2f} GB")
+
+
+@local_app.command("serve")
+def local_serve(names: ServerNames = None) -> None:
+    """Chạy llama-server cho từng model và chờ tới khi sẵn sàng."""
+    problems = local.start(local.load_manifest(), names)
+    for problem in problems:
+        console.print(f"[red]Lỗi[/red] {problem}")
+    local_status()
+    raise typer.Exit(code=1 if problems else 0)
+
+
+@local_app.command("stop")
+def local_stop(names: ServerNames = None) -> None:
+    """Dừng các llama-server đã chạy bằng `rag local serve`."""
+    stopped = local.stop(local.load_manifest(), names)
+    console.print(f"Đã dừng: {', '.join(stopped) or 'không có server nào đang chạy'}")
+
+
+@local_app.command("status")
+def local_status() -> None:
+    """Trạng thái từng server cục bộ."""
+    table = Table(title="Model cục bộ")
+    for column in ("Server", "Model", "Địa chỉ", "PID", "Trạng thái"):
+        table.add_column(column, overflow="fold")
+    for server, pid, ok in local.status(local.load_manifest()):
+        state = "[green]sẵn sàng[/green]" if ok else ("đang nạp" if pid else "[dim]tắt[/dim]")
+        table.add_row(server.name, server.alias, server.url, str(pid or "-"), state)
+    console.print(table)
 
 
 if __name__ == "__main__":

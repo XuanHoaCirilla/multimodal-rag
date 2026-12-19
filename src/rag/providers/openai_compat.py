@@ -1,7 +1,7 @@
-"""Chat and speech-to-text over any OpenAI-compatible endpoint.
+"""Chat, text embeddings and speech-to-text over any OpenAI-compatible endpoint.
 
-Covers OpenAI, OpenRouter, DeepInfra, Groq and Gemini's OpenAI-compatible endpoint:
-only the base URL, API key and model name differ, and all three come from config.
+Covers OpenAI, OpenRouter, DeepInfra, Groq, Gemini's OpenAI-compatible endpoint and local
+llama.cpp servers: only the base URL, API key and model name differ, all from config.
 """
 
 from __future__ import annotations
@@ -18,10 +18,13 @@ from pydantic import BaseModel
 
 from rag.core.config import ModelSpec, ProviderConfig
 from rag.core.ratelimit import AsyncRateLimiter
-from rag.models.base import ChatMessage, ChatResult, TranscriptSegment
+from rag.models.base import ChatMessage, ChatResult, EmbedInput, TranscriptSegment
 from rag.models.registry import register
 
 OPENAI_KINDS = ("openai_compatible", "deepinfra", "gemini")
+# Gemini embeddings go through the native API (rag.providers.gemini), which accepts images.
+OPENAI_EMBED_KINDS = ("openai_compatible", "deepinfra")
+OPENAI_ASR_KINDS = ("openai_compatible", "deepinfra")
 
 # Params forwarded as ChatOpenAI fields; anything else in `params` goes to model_kwargs.
 _CHAT_FIELDS = {
@@ -125,7 +128,59 @@ class OpenAICompatibleChat:
         )
 
 
-@register("asr", *OPENAI_KINDS)
+@register("embed", *OPENAI_EMBED_KINDS)
+class OpenAICompatibleEmbedder:
+    """Text embeddings over /v1/embeddings.
+
+    The OpenAI embeddings API accepts text only, so image units are embedded through their
+    caption/OCR text; an image without text is rejected rather than silently skipped.
+    """
+
+    def __init__(self, spec: ModelSpec, provider: ProviderConfig, limiter: AsyncRateLimiter):
+        self.spec, self.provider, self.limiter = spec, provider, limiter
+        self.base_url = _require_openai_url(provider, spec)
+        params = spec.params
+        self.dim = int(params.get("dim", 1024))
+        self.batch_size = int(params.get("batch_size", 64))
+        self.query_template: str = params.get("query_template", "{text}")
+        self.document_template: str = params.get("document_template", "{text}")
+        self.send_dimensions = bool(params.get("send_dimensions", False))
+
+    async def aembed_queries(self, texts: Sequence[str]) -> list[list[float]]:
+        return await self._embed([self.query_template.format(text=t) for t in texts])
+
+    async def aembed_documents(self, items: Sequence[EmbedInput]) -> list[list[float]]:
+        texts = []
+        for item in items:
+            if item.text is None:
+                raise ValueError(
+                    f"{self.spec.model} chỉ nhúng được văn bản; đơn vị ảnh cần caption"
+                )
+            texts.append(self.document_template.format(text=item.text, title=item.title or "none"))
+        return await self._embed(texts)
+
+    async def _embed(self, texts: list[str]) -> list[list[float]]:
+        client = AsyncOpenAI(
+            base_url=self.base_url,
+            api_key=self.provider.require_api_key(),
+            timeout=self.provider.timeout_s,
+            max_retries=self.provider.max_retries,
+        )
+        extra = {"dimensions": self.dim} if self.send_dimensions else {}
+        vectors: list[list[float]] = []
+        for start in range(0, len(texts), self.batch_size):
+            async with self.limiter:
+                response = await client.embeddings.create(
+                    model=self.spec.model, input=texts[start : start + self.batch_size], **extra
+                )
+            vectors += [d.embedding for d in sorted(response.data, key=lambda d: d.index)]
+        if vectors and len(vectors[0]) != self.dim:
+            got, model = len(vectors[0]), self.spec.model
+            raise RuntimeError(f"{model} trả về vector {got} chiều, config ghi {self.dim}")
+        return vectors
+
+
+@register("asr", *OPENAI_ASR_KINDS)
 class OpenAICompatibleTranscriber:
     def __init__(self, spec: ModelSpec, provider: ProviderConfig, limiter: AsyncRateLimiter):
         self.spec, self.provider, self.limiter = spec, provider, limiter

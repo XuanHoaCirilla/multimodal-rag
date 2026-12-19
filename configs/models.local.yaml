@@ -1,0 +1,95 @@
+# Profile offline để test code: không tốn tiền, không cần API key.
+# Chuẩn bị:  uv run rag local download && uv run rag local serve
+# Dùng:      RAG_MODELS_FILE=configs/models.local.yaml uv run rag models check
+#
+# Model nhỏ hơn bản thật (Qwen3.5 0.8B/2B/4B thay cho 4B/27B/122B), nên chỉ dùng để kiểm tra
+# code chạy đúng, không dùng để báo cáo kết quả. Embedding cục bộ chỉ nhận văn bản: đơn vị ảnh
+# được nhúng qua caption/OCR.
+
+providers:
+  local_small:
+    kind: openai_compatible
+    openai_base_url: http://127.0.0.1:8081/v1
+    max_concurrency: 2
+    timeout_s: 300
+  local_medium:
+    kind: openai_compatible
+    openai_base_url: http://127.0.0.1:8082/v1
+    max_concurrency: 2
+    timeout_s: 300
+  local_large:
+    kind: openai_compatible
+    openai_base_url: http://127.0.0.1:8083/v1
+    max_concurrency: 2
+    timeout_s: 300
+  local_embed:
+    kind: openai_compatible
+    openai_base_url: http://127.0.0.1:8090/v1
+    max_concurrency: 4
+  local_rerank:
+    kind: rerank_api
+    base_url: http://127.0.0.1:8091/v1/rerank
+    max_concurrency: 4
+  local_mlx:
+    kind: mlx_whisper
+    max_concurrency: 1
+
+aliases:
+  generator: generators.medium
+
+roles:
+  embedding:
+    provider: local_embed
+    model: qwen3-embedding-0.6b
+    params:
+      dim: 1024
+      batch_size: 32
+      query_template: "Instruct: Given a student's question, retrieve course passages that answer it\nQuery:{text}"
+      document_template: "{text}"
+
+  reranker:
+    provider: local_rerank
+    model: qwen3-reranker-0.6b
+    params:
+      top_n: 8
+
+  generators:
+    small:
+      provider: local_small
+      model: qwen3.5-0.8b
+      params: &local_chat
+        temperature: 0
+        max_tokens: 1024
+        extra_body: {chat_template_kwargs: {enable_thinking: false}}
+    medium:
+      provider: local_medium
+      model: qwen3.5-2b
+      params: *local_chat
+    large:
+      provider: local_large
+      model: qwen3.5-4b
+      params: *local_chat
+
+  judge:
+    provider: local_large
+    model: qwen3.5-4b
+    params: *local_chat
+
+  qa_writer:
+    provider: local_large
+    model: qwen3.5-4b
+    params:
+      temperature: 0.7
+      max_tokens: 2048
+      extra_body: {chat_template_kwargs: {enable_thinking: false}}
+
+  captioner:
+    provider: local_large
+    model: qwen3.5-4b
+    params: *local_chat
+
+  asr:
+    provider: local_mlx
+    model: models/mlx-community/whisper-large-v3-turbo
+    params:
+      language: vi
