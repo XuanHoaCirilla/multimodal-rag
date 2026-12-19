@@ -26,6 +26,7 @@ class GeminiEmbedder:
         self.batch_size = int(params.get("batch_size", 100))
         self.query_template: str = params.get("query_template", "{text}")
         self.document_template: str = params.get("document_template", "{text}")
+        self.supports_images = True
         self._client: Any = None
 
     def _get_client(self) -> Any:

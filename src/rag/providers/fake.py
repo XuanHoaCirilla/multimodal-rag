@@ -53,6 +53,7 @@ class FakeEmbedder(_Fake):
     def __init__(self, spec: ModelSpec, provider: ProviderConfig, limiter: AsyncRateLimiter):
         super().__init__(spec, provider, limiter)
         self.dim = int(spec.params.get("dim", 8))
+        self.supports_images = True
 
     async def aembed_documents(self, items: Sequence[EmbedInput]) -> list[list[float]]:
         self.calls += 1

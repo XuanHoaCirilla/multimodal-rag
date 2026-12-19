@@ -31,6 +31,7 @@ class MLXWhisperTranscriber:
                 str(audio_path),
                 path_or_hf_repo=self.model_ref,
                 language=language or self.spec.params.get("language"),
+                verbose=True,
             )
         return [
             TranscriptSegment(start=float(s["start"]), end=float(s["end"]), text=s["text"].strip())

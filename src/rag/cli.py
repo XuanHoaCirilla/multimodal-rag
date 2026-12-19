@@ -11,16 +11,40 @@ from rich.console import Console
 from rich.table import Table
 
 from rag import local
-from rag.core.config import load_models_config, resolve_models_file
+from rag.core.config import PROJECT_ROOT, load_models_config, resolve_models_file
+from rag.core.progress import Progress
+from rag.demo import ask
+from rag.eval.run import (
+    CONFIGS,
+    GENERATORS,
+    Checkpoints,
+    generate_grid,
+    judge_grid,
+    load_questions,
+    retrieve_all,
+    score_retrieval,
+    write_report,
+)
+from rag.index.embed import embed_pending, index_id_for
+from rag.index.store import IndexStore
+from rag.ingest.caption import caption_images
+from rag.ingest.run import ingest
+from rag.ingest.visual import ingest_visual
 from rag.models.base import ChatMessage, run_sync
 from rag.models.hub import ModelHub
 
 app = typer.Typer(no_args_is_help=True, help="Trợ lý học tập RAG đa phương thức")
 models_app = typer.Typer(no_args_is_help=True, help="Xem và kiểm tra model của từng role")
 local_app = typer.Typer(no_args_is_help=True, help="Tải và chạy model offline để test")
+index_app = typer.Typer(
+    no_args_is_help=True, help="Ingest và embedding, chạy lại được từ checkpoint"
+)
 app.add_typer(models_app, name="models")
 app.add_typer(local_app, name="local")
-console = Console()
+app.add_typer(index_app, name="index")
+console = Console(soft_wrap=True)
+LOCAL_MODELS = PROJECT_ROOT / "configs" / "models.local.yaml"
+DEMO_COURSES = ["IT002", "IT003"]
 
 ModelsFile = Annotated[
     Path | None,
@@ -144,6 +168,366 @@ def local_status() -> None:
         state = "[green]sẵn sàng[/green]" if ok else ("đang nạp" if pid else "[dim]tắt[/dim]")
         table.add_row(server.name, server.alias, server.url, str(pid or "-"), state)
     console.print(table)
+
+
+CourseOpt = Annotated[
+    list[str] | None,
+    typer.Option("--course", help="Mã môn, lặp lại được. Ví dụ: --course IT002 --course IT003"),
+]
+ForceOpt = Annotated[bool, typer.Option("--force", help="Bỏ checkpoint và làm lại từ đầu")]
+
+
+def _progress() -> Progress:
+    return Progress(lambda message: console.print(message))
+
+
+def _models_or_local(models: Path | None) -> Path | None:
+    if models is not None:
+        return models
+    if (PROJECT_ROOT / ".env").exists():
+        return None
+    console.print("Chưa có .env, demo dùng configs/models.local.yaml")
+    return LOCAL_MODELS
+
+
+def _ensure_servers(models: Path | None, names: list[str], progress: Progress) -> None:
+    config = load_models_config(models)
+    urls = " ".join(
+        filter(
+            None,
+            [
+                config.providers[config.role("embedding").provider].openai_base_url,
+                config.providers[config.role("reranker").provider].base_url,
+                config.providers[config.role("generator").provider].openai_base_url,
+                config.providers[config.role("captioner").provider].openai_base_url,
+            ],
+        )
+    )
+    if "127.0.0.1" not in urls and "localhost" not in urls:
+        return
+    manifest = local.load_manifest()
+    for name in names:
+        server = next(item for item in manifest.servers if item.name == name)
+        if local.healthy(server):
+            progress(f"Server {name} đã sẵn sàng")
+            continue
+        progress(f"Đang nạp server {name} ({server.alias})...")
+        problems = local.start(manifest, [name])
+        if problems:
+            raise typer.BadParameter("; ".join(problems))
+        progress(f"Server {name} sẵn sàng tại {server.url}")
+
+
+def _ensure_local_embedder(models: Path | None) -> None:
+    _ensure_servers(models, ["embed"], _progress())
+
+
+@app.command("ingest")
+@index_app.command("ingest")
+def ingest_cmd(
+    course: CourseOpt = None,
+    force: ForceOpt = False,
+    asr: Annotated[
+        bool, typer.Option("--asr/--no-asr", help="Nhận dạng video thiếu phụ đề")
+    ] = True,
+    models: ModelsFile = None,
+) -> None:
+    """Đọc học liệu thành đơn vị tri thức. File đã xong được bỏ qua khi chạy lại."""
+    progress = _progress()
+    store = IndexStore()
+    try:
+        result = ingest(
+            store,
+            course=course,
+            force=force,
+            asr=asr,
+            models=models,
+            progress=progress,
+        )
+        counts = store.counts()
+    finally:
+        store.close()
+    console.print(
+        f"Ingest: xử lý {result['processed']}, bỏ qua {result['skipped']}, lỗi {result['failed']}. "
+        f"Đơn vị: {counts['units']} (có chữ: {counts['units_with_text']})."
+    )
+    if result["failed"]:
+        raise typer.Exit(code=1)
+
+
+@app.command("embed")
+@index_app.command("embed")
+def embed_cmd(
+    models: ModelsFile = None,
+    overrides: Overrides = None,
+    force: ForceOpt = False,
+    limit: Annotated[int | None, typer.Option(help="Chỉ nhúng N đơn vị đầu, để thử")] = None,
+    course: CourseOpt = None,
+) -> None:
+    """Nhúng các đơn vị chưa có vector. Chạy lại sẽ tiếp tục từ lô đã lưu."""
+    progress = _progress()
+    _ensure_local_embedder(models)
+    hub = ModelHub.from_config(models, overrides)
+    store = IndexStore()
+    try:
+        counts = run_sync(
+            embed_pending(
+                store,
+                hub,
+                force=force,
+                limit=limit,
+                courses=course,
+                progress=progress,
+            )
+        )
+    except KeyboardInterrupt:
+        console.print("Đã lưu checkpoint. Chạy lại cùng lệnh để tiếp tục.")
+        raise typer.Exit(code=130) from None
+    except Exception as exc:
+        console.print(f"[red]Dừng vì lỗi[/red] {type(exc).__name__}: {exc}")
+        console.print(
+            "Các lô đã xong vẫn nằm trong artifacts/index.sqlite. Chạy lại cùng lệnh để tiếp tục."
+        )
+        raise typer.Exit(code=1) from None
+    finally:
+        store.close()
+    console.print(
+        f"Embedding xong lượt này: {counts['saved_this_run']} vector mới. "
+        f"Đã nhúng {counts['embedded']} / {counts['units_with_text']} đơn vị có chữ. "
+        f"index {counts['index_id']}."
+    )
+
+
+@index_app.command("run")
+def index_run(
+    course: CourseOpt = None,
+    models: ModelsFile = None,
+    overrides: Overrides = None,
+    force: ForceOpt = False,
+    asr: Annotated[bool, typer.Option("--asr/--no-asr")] = True,
+) -> None:
+    """Ingest rồi embedding. Mỗi bước tự tiếp tục từ checkpoint."""
+    store = IndexStore()
+    try:
+        result = ingest(
+            store,
+            course=course,
+            force=force,
+            asr=asr,
+            models=models,
+            progress=_progress(),
+        )
+    finally:
+        store.close()
+    console.print(
+        f"Ingest: xử lý {result['processed']}, bỏ qua {result['skipped']}, lỗi {result['failed']}."
+    )
+    embed_cmd(models=models, overrides=overrides, force=force, limit=None, course=course)
+    if result["failed"]:
+        raise typer.Exit(code=1)
+
+
+@app.command("status")
+@index_app.command("status")
+def index_status(models: ModelsFile = None) -> None:
+    """Tiến độ ingest và embedding của model đang chọn."""
+    hub = ModelHub.from_config(models, cache=False)
+    spec = hub.spec("embedding")
+    index_id = index_id_for(spec)
+    store = IndexStore()
+    try:
+        counts = store.counts(index_id)
+        errors = store.errors()
+    finally:
+        store.close()
+    pending = max(counts["units_with_text"] - counts["embedded"], 0)
+    table = Table(title=f"Index {spec.model} ({index_id})")
+    table.add_column("Mục")
+    table.add_column("Số", justify="right")
+    for label, key in (
+        ("File đã ingest", "files_done"),
+        ("File lỗi", "files_error"),
+        ("Đơn vị", "units"),
+        ("Đơn vị có chữ", "units_with_text"),
+        ("Đã embedding", "embedded"),
+        ("Ảnh chờ caption", "image_units"),
+        ("Trang ít chữ", "low_text_pages"),
+    ):
+        table.add_row(label, str(counts[key]))
+    table.add_row("Còn phải embedding", str(pending))
+    console.print(table)
+    for path, error in errors[:20]:
+        console.print(f"[red]{path}[/red]: {error}")
+    console.print("Theo dõi tiến độ đang chạy: tail -f artifacts/progress.log")
+
+
+@app.command("visual")
+def visual_cmd(course: CourseOpt = None, force: ForceOpt = False) -> None:
+    """Render trang PDF và lấy keyframe MP4. Mỗi file được checkpoint riêng."""
+    progress = _progress()
+    store = IndexStore()
+    try:
+        result = ingest_visual(store, course=course, force=force, progress=progress)
+    finally:
+        store.close()
+    console.print(
+        f"Visual: xử lý {result['processed']}, bỏ qua {result['skipped']}, lỗi {result['failed']}."
+    )
+    if result["failed"]:
+        raise typer.Exit(code=1)
+
+
+@app.command("caption")
+def caption_cmd(
+    course: CourseOpt = None, models: ModelsFile = None, overrides: Overrides = None
+) -> None:
+    """Mô tả ảnh chưa có chữ. Mỗi ảnh được lưu ngay, chạy lại sẽ bỏ qua ảnh đã xong."""
+    models = _models_or_local(models)
+    progress = _progress()
+    _ensure_servers(models, ["chat-large"], progress)
+    hub = ModelHub.from_config(models, overrides)
+    store = IndexStore()
+    try:
+        result = run_sync(caption_images(store, hub, courses=course, progress=progress))
+    finally:
+        store.close()
+    console.print(f"Caption: {result['captioned']} xong, {result['failed']} lỗi.")
+    if result["failed"]:
+        raise typer.Exit(code=1)
+
+
+@app.command("ask")
+def ask_cmd(
+    question: Annotated[str, typer.Argument(help="Câu hỏi của sinh viên")],
+    course: CourseOpt = None,
+    models: ModelsFile = None,
+) -> None:
+    """Chạy luồng hỏi: BM25, dense, hybrid, rerank, rồi sinh câu trả lời có trích dẫn."""
+    models = _models_or_local(models)
+    courses = course or DEMO_COURSES
+    progress = _progress()
+    _ensure_servers(models, ["embed", "rerank", "chat-medium"], progress)
+    hub = ModelHub.from_config(models)
+    store = IndexStore()
+    try:
+        run_sync(ask(store, hub, question, courses, progress))
+    finally:
+        store.close()
+
+
+@app.command("demo")
+def demo_cmd(
+    course: CourseOpt = None,
+    models: ModelsFile = None,
+) -> None:
+    """Demo 2 môn: ingest, caption ảnh, embedding, rồi hỏi thử. In tiến độ từng bước."""
+    models = _models_or_local(models)
+    courses = course or DEMO_COURSES
+    progress = _progress()
+    progress.stage(f"Demo {', '.join(courses)}")
+    progress("Có thể theo dõi thêm bằng: tail -f artifacts/progress.log")
+
+    progress.stage("1/5 Ingest")
+    store = IndexStore()
+    try:
+        result = ingest(store, course=courses, asr=False, models=models, progress=progress)
+    finally:
+        store.close()
+    progress(
+        "Ingest xong: "
+        f"xử lý {result['processed']}, bỏ qua {result['skipped']}, lỗi {result['failed']}"
+    )
+
+    progress.stage("2/5 Caption ảnh")
+    _ensure_servers(models, ["chat-large"], progress)
+    hub = ModelHub.from_config(models)
+    store = IndexStore()
+    try:
+        captioned = run_sync(caption_images(store, hub, courses=courses, progress=progress))
+    finally:
+        store.close()
+    progress(f"Caption xong: {captioned['captioned']} ảnh, lỗi {captioned['failed']}")
+    local.stop(local.load_manifest(), ["chat-large"])
+    progress("Đã tắt server caption để nhường RAM")
+
+    progress.stage("3/5 Embedding")
+    embed_cmd(models=models, overrides=None, force=False, limit=None, course=courses)
+
+    progress.stage("4/5 Hỏi trong phạm vi")
+    ask_cmd("Ngăn xếp hoạt động theo nguyên tắc nào?", course=courses, models=models)
+
+    progress.stage("5/5 Hỏi ngoài phạm vi")
+    ask_cmd("Thời tiết ngày mai ở Hà Nội thế nào?", course=courses, models=models)
+    progress.stage("Demo xong")
+
+
+@app.command("eval")
+def eval_cmd(
+    course: CourseOpt = None,
+    models: ModelsFile = None,
+    name: Annotated[
+        str, typer.Option("--name", help="Thư mục kết quả trong eval/runs")
+    ] = "demo-local",
+) -> None:
+    """Chạy phần 1 (4 cấu hình truy vấn) và phần 2 (mọi cấu hình × 3 model sinh)."""
+    models = _models_or_local(models)
+    courses = course or DEMO_COURSES
+    progress = _progress()
+    questions = load_questions(PROJECT_ROOT / "eval" / "data" / "demo_qa.jsonl")
+    run_dir = PROJECT_ROOT / "eval" / "runs" / name
+    run_dir.mkdir(parents=True, exist_ok=True)
+    checkpoints = Checkpoints(run_dir / "checkpoint.sqlite")
+    progress.stage(f"Eval {', '.join(courses)}: {len(questions)} câu")
+    try:
+        progress.stage("Phần 1: truy vấn")
+        _ensure_servers(models, ["embed", "rerank"], progress)
+        hub = ModelHub.from_config(models)
+        store = IndexStore()
+        try:
+            retrieved = run_sync(
+                retrieve_all(store, hub, questions, courses, checkpoints, progress)
+            )
+        finally:
+            store.close()
+        retrieval_rows = score_retrieval(questions, retrieved)
+        for row in retrieval_rows:
+            progress(f"{row['config']} Hit@{row['k']} = {row['hit']:.3f}")
+
+        progress.stage("Phần 2: sinh câu trả lời")
+        local.stop(local.load_manifest(), ["rerank"])
+        servers = {
+            "generators.small": "chat-small",
+            "generators.medium": "chat-medium",
+            "generators.large": "chat-large",
+        }
+        for generator in GENERATORS:
+            local.stop(local.load_manifest(), ["chat-small", "chat-medium", "chat-large"])
+            _ensure_servers(models, ["embed", servers[generator]], progress)
+            hub = ModelHub.from_config(models)
+            run_sync(generate_grid(hub, questions, retrieved, checkpoints, progress, generator))
+
+        progress.stage("Phần 2: judge")
+        local.stop(local.load_manifest(), ["chat-small", "chat-medium", "chat-large"])
+        _ensure_servers(models, ["chat-large"], progress)
+        hub = ModelHub.from_config(models)
+        answer_rows = run_sync(judge_grid(hub, questions, checkpoints, progress))
+        report = write_report(
+            run_dir,
+            retrieval_rows,
+            answer_rows,
+            {
+                "courses": courses,
+                "models": str(models or "configs/models.yaml"),
+                "n_questions": len(questions),
+                "n_in_scope": sum(not item["off_topic"] for item in questions),
+                "n_off_topic": sum(item["off_topic"] for item in questions),
+            },
+        )
+        progress(f"Đã ghi báo cáo {report}")
+        console.print(report.read_text(encoding="utf-8"))
+    finally:
+        checkpoints.close()
+    _ = CONFIGS
 
 
 if __name__ == "__main__":

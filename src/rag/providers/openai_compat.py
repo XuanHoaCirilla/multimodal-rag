@@ -145,6 +145,7 @@ class OpenAICompatibleEmbedder:
         self.query_template: str = params.get("query_template", "{text}")
         self.document_template: str = params.get("document_template", "{text}")
         self.send_dimensions = bool(params.get("send_dimensions", False))
+        self.supports_images = False
 
     async def aembed_queries(self, texts: Sequence[str]) -> list[list[float]]:
         return await self._embed([self.query_template.format(text=t) for t in texts])
