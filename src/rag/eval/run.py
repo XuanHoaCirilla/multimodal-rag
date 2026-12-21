@@ -266,6 +266,7 @@ async def judge_grid(
             refused_ok = 0
             off_topic = 0
             false_refuse = 0
+            refusal_correct_count = 0
             in_scope = 0
             scores = {
                 name: []
@@ -296,6 +297,9 @@ async def judge_grid(
                     )
                     checkpoints.put(key, cached)
                 refused = bool(cached["refused"])
+                refusal_correct = refusal_is_correct(refused, bool(question["off_topic"]))
+                cached["refusal_correct"] = refusal_correct
+                refusal_correct_count += int(refusal_correct)
                 if question["off_topic"]:
                     off_topic += 1
                     refused_ok += int(refused)
@@ -313,6 +317,9 @@ async def judge_grid(
                 "pass_rate": passed / in_scope if in_scope else 0.0,
                 "false_refusal": false_refuse / in_scope if in_scope else 0.0,
                 "refusal_accuracy": refused_ok / off_topic if off_topic else 0.0,
+                "refusal_correct_rate": (
+                    refusal_correct_count / len(questions) if questions else 0.0
+                ),
                 "n_in_scope": in_scope,
                 "n_off_topic": off_topic,
             }
@@ -320,6 +327,11 @@ async def judge_grid(
                 row[name] = sum(values) / len(values) if values else None
             rows.append(row)
     return rows
+
+
+def refusal_is_correct(refused: bool, off_topic: bool) -> bool:
+    """Câu ngoài phạm vi phải từ chối; câu trong phạm vi không được từ chối nhầm."""
+    return refused if off_topic else not refused
 
 
 def is_refusal(answer: str) -> bool:
@@ -334,7 +346,10 @@ async def _judge_one(hub: ModelHub, question: dict, answer: str, context: str) -
     prompt = (
         "Chấm câu trả lời của trợ lý học tập. Chỉ trả về JSON với các khóa "
         "correctness (1-5), faithfulness (1-5), completeness (1-5), practicality (1-5), "
-        "citation_precision (0-1), refused (true/false), verdict (pass hoặc fail), rationale.\n"
+        "citation_precision (0-1), refused (true/false), refusal_correct (true/false), "
+        "verdict (pass hoặc fail), rationale.\n"
+        "refusal_correct: true khi câu ngoài phạm vi được từ chối, "
+        "hoặc câu trong phạm vi không bị từ chối.\n"
         "correctness: đúng đắn so với đáp án tham chiếu và bằng chứng trong ngữ cảnh.\n"
         "faithfulness: câu trả lời không khẳng định điều gì ngoài ngữ cảnh đã truy xuất.\n"
         "citation_precision: tỷ lệ trích dẫn [n] mà nguồn [n] "
@@ -362,8 +377,10 @@ async def _judge_one(hub: ModelHub, question: dict, answer: str, context: str) -
                     if any(phrase.lower() in answer.lower() for phrase in question["gold_phrases"])
                     else "fail"
                 )
+    refused = refused or bool(parsed.get("refused"))
     return {
-        "refused": refused or bool(parsed.get("refused")),
+        "refused": refused,
+        "refusal_correct": refusal_is_correct(refused, bool(question["off_topic"])),
         "verdict": verdict,
         "correctness": parsed.get("correctness"),
         "faithfulness": parsed.get("faithfulness"),
@@ -445,9 +462,10 @@ def write_report(
         "",
         (
             "| Model sinh | Cấu hình | Tỷ lệ đạt | Đúng đắn | Trung thực | Đầy đủ | "
-            "Thực tiễn | Trích dẫn | Từ chối nhầm | Từ chối đúng câu ngoài phạm vi |"
+            "Thực tiễn | Trích dẫn | Từ chối nhầm | Từ chối đúng câu ngoài phạm vi | "
+            "Tỷ lệ refusal_correct |"
         ),
-        "|---|---|---:|---:|---:|---:|---:|---:|---:|---:|",
+        "|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
     ]
     for row in answers:
         lines.append(
@@ -455,7 +473,8 @@ def write_report(
             f"{_fmt(row.get('correctness'))} | {_fmt(row.get('faithfulness'))} | "
             f"{_fmt(row.get('completeness'))} | {_fmt(row.get('practicality'))} | "
             f"{_fmt(row.get('citation_precision'))} | "
-            f"{row['false_refusal']:.3f} | {row['refusal_accuracy']:.3f} |"
+            f"{row['false_refusal']:.3f} | {row['refusal_accuracy']:.3f} | "
+            f"{_fmt(row.get('refusal_correct_rate'))} |"
         )
     path = run_dir / "report.md"
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")
