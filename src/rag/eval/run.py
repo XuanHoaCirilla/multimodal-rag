@@ -19,7 +19,7 @@ from rag.eval.metrics import (
     recall_at_k,
     reciprocal_rank,
 )
-from rag.generate.answer import REFUSAL, answer_question
+from rag.generate.answer import REFUSAL, answer_question, format_context
 from rag.index.embed import index_id_for
 from rag.index.store import IndexStore
 from rag.models.base import ChatMessage
@@ -251,7 +251,12 @@ async def judge_grid(
     questions: list[dict],
     checkpoints: Checkpoints,
     progress: Progress,
+    retrieved: dict,
 ) -> list[dict]:
+    by_id = {
+        unit_id: KnowledgeUnit.model_validate(payload)
+        for unit_id, payload in retrieved["_by_id"].items()
+    }
     rows = []
     total = len(GENERATORS) * len(CONFIGS) * len(questions)
     done = 0
@@ -274,12 +279,21 @@ async def judge_grid(
             }
             for question in questions:
                 done += 1
-                key = f"judge:{generator}:{config}:{question['id']}"
+                key = f"judge-context:{generator}:{config}:{question['id']}"
                 cached = checkpoints.get(key)
                 if cached is None:
                     answer = checkpoints.get(f"answer:{generator}:{config}:{question['id']}")
+                    unit_ids = (answer or {}).get("unit_ids")
+                    if unit_ids is None:
+                        unit_ids = retrieved[question["id"]][config][:8]
+                    units = [by_id[unit_id] for unit_id in unit_ids if unit_id in by_id]
                     progress(f"[judge {done}/{total}] {generator} {config} {question['id']}")
-                    cached = await _judge_one(hub, question, answer["answer"] if answer else "")
+                    cached = await _judge_one(
+                        hub,
+                        question,
+                        answer["answer"] if answer else "",
+                        format_context(units),
+                    )
                     checkpoints.put(key, cached)
                 refused = bool(cached["refused"])
                 if question["off_topic"]:
@@ -315,14 +329,19 @@ def is_refusal(answer: str) -> bool:
     return "không tìm thấy thông tin" in text and "học liệu" in text
 
 
-async def _judge_one(hub: ModelHub, question: dict, answer: str) -> dict:
+async def _judge_one(hub: ModelHub, question: dict, answer: str, context: str) -> dict:
     refused = is_refusal(answer)
     prompt = (
         "Chấm câu trả lời của trợ lý học tập. Chỉ trả về JSON với các khóa "
         "correctness (1-5), faithfulness (1-5), completeness (1-5), practicality (1-5), "
         "citation_precision (0-1), refused (true/false), verdict (pass hoặc fail), rationale.\n"
+        "correctness: đúng đắn so với đáp án tham chiếu và bằng chứng trong ngữ cảnh.\n"
+        "faithfulness: câu trả lời không khẳng định điều gì ngoài ngữ cảnh đã truy xuất.\n"
+        "citation_precision: tỷ lệ trích dẫn [n] mà nguồn [n] "
+        "trong ngữ cảnh thực sự hỗ trợ nhận định.\n"
         f"Câu hỏi: {question['question']}\n"
         f"Đáp án tham chiếu: {question['answer']}\n"
+        f"Ngữ cảnh đã truy xuất:\n{context or '(không có ngữ cảnh)'}\n\n"
         f"Câu trả lời: {answer}\n"
         f"Câu ngoài phạm vi: {question['off_topic']}"
     )

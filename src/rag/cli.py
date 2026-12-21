@@ -542,7 +542,7 @@ def eval_cmd(
         local.stop(local.load_manifest(), ["chat-small", "chat-medium", "chat-large"])
         _ensure_servers(models, ["chat-large"], progress)
         hub = ModelHub.from_config(models)
-        answer_rows = run_sync(judge_grid(hub, questions, checkpoints, progress))
+        answer_rows = run_sync(judge_grid(hub, questions, checkpoints, progress, retrieved))
         report = write_report(
             run_dir,
             retrieval_rows,
