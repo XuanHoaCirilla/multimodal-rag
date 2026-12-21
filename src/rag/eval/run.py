@@ -11,13 +11,20 @@ from pathlib import Path
 from rag.core.config import PROJECT_ROOT
 from rag.core.schema import KnowledgeUnit
 from rag.demo import _units
-from rag.eval.metrics import hit_at_k, reciprocal_rank
+from rag.eval.metrics import (
+    hit_at_k,
+    is_relevant,
+    ndcg_at_k,
+    precision_at_k,
+    recall_at_k,
+    reciprocal_rank,
+)
 from rag.generate.answer import REFUSAL, answer_question
 from rag.index.embed import index_id_for
 from rag.index.store import IndexStore
 from rag.models.base import ChatMessage
 from rag.models.hub import ModelHub
-from rag.retrieve.search import BM25, dense_search, rrf
+from rag.retrieve.search import BM25, dense_search, rrf, split_corpus
 
 Progress = Callable[[str], None]
 CONFIGS = ("R1_bm25", "R2_dense", "R3_hybrid", "R4_hybrid_rerank")
@@ -79,8 +86,10 @@ async def retrieve_all(
             continue
         bm25_hits = [unit for unit, _ in bm25.search(question["question"], k=30)]
         [vector] = await hub.embedder().aembed_queries([question["question"]])
-        dense_hits = [unit for unit, _ in dense_search(vector, corpus, k=30)]
-        hybrid = [unit for unit, _ in rrf([bm25_hits, dense_hits], k=30)]
+        text_corpus, visual_corpus = split_corpus(corpus)
+        dense_hits = [unit for unit, _ in dense_search(vector, text_corpus, k=30)]
+        visual_hits = [unit for unit, _ in dense_search(vector, visual_corpus, k=30)]
+        hybrid = [unit for unit, _ in rrf([bm25_hits, dense_hits, visual_hits], k=30)]
         ranked = await hub.reranker().arerank(
             question["question"], [unit.text for unit in hybrid[:20]]
         )
@@ -107,26 +116,81 @@ def score_retrieval(questions: list[dict], retrieved: dict) -> list[dict]:
         unit_id: KnowledgeUnit.model_validate(payload)
         for unit_id, payload in retrieved["_by_id"].items()
     }
+    corpus = list(by_id.values())
     for config in CONFIGS:
         scoped = [item for item in questions if not item["off_topic"]]
         for k in KS:
-            hits = []
-            mrrs = []
+            hits, mrrs, precisions, recalls, ndcgs = [], [], [], [], []
+            gold_hits = []
             for question in scoped:
                 units = [
                     by_id[unit_id]
                     for unit_id in retrieved[question["id"]][config]
                     if unit_id in by_id
                 ]
-                hits.append(hit_at_k(units, question["gold_phrases"], k))
+                phrases = question.get("gold_phrases") or []
+                gold_ids = question.get("gold_unit_ids") or []
+                relevant_total = sum(is_relevant(unit, phrases, gold_ids) for unit in corpus)
+                hits.append(hit_at_k(units, phrases, k, gold_ids))
+                precisions.append(precision_at_k(units, phrases, k, gold_ids))
+                recalls.append(recall_at_k(units, phrases, k, relevant_total, gold_ids))
+                ndcgs.append(ndcg_at_k(units, phrases, k, relevant_total, gold_ids))
+                if gold_ids:
+                    gold_set = set(gold_ids)
+                    gold_hits.append(
+                        1.0 if any(unit.unit_id in gold_set for unit in units[:k]) else 0.0
+                    )
                 if k == 10:
-                    mrrs.append(reciprocal_rank(units, question["gold_phrases"]))
+                    mrrs.append(reciprocal_rank(units[:10], phrases, gold_ids))
             rows.append(
                 {
                     "config": config,
                     "k": k,
                     "hit": sum(hits) / len(hits),
+                    "precision": sum(precisions) / len(precisions),
+                    "recall": sum(recalls) / len(recalls),
+                    "ndcg": sum(ndcgs) / len(ndcgs),
+                    "gold_hit": (sum(gold_hits) / len(gold_hits)) if gold_hits else None,
                     "mrr": (sum(mrrs) / len(mrrs)) if mrrs else None,
+                    "n": len(scoped),
+                }
+            )
+    return rows
+
+
+def score_retrieval_groups(questions: list[dict], retrieved: dict) -> list[dict]:
+    by_id = {
+        unit_id: KnowledgeUnit.model_validate(payload)
+        for unit_id, payload in retrieved["_by_id"].items()
+    }
+    rows = []
+    groups = sorted({item["group"] for item in questions if not item["off_topic"]})
+    for config in CONFIGS:
+        for group in groups:
+            scoped = [
+                item for item in questions if not item["off_topic"] and item["group"] == group
+            ]
+            hits = []
+            for question in scoped:
+                units = [
+                    by_id[unit_id]
+                    for unit_id in retrieved[question["id"]][config]
+                    if unit_id in by_id
+                ]
+                hits.append(
+                    hit_at_k(
+                        units,
+                        question.get("gold_phrases") or [],
+                        10,
+                        question.get("gold_unit_ids") or [],
+                    )
+                )
+            rows.append(
+                {
+                    "config": config,
+                    "group": group,
+                    "hit": sum(hits) / len(hits) if hits else 0.0,
+                    "hits": int(sum(hits)),
                     "n": len(scoped),
                 }
             )
@@ -198,6 +262,16 @@ async def judge_grid(
             off_topic = 0
             false_refuse = 0
             in_scope = 0
+            scores = {
+                name: []
+                for name in (
+                    "correctness",
+                    "faithfulness",
+                    "completeness",
+                    "practicality",
+                    "citation_precision",
+                )
+            }
             for question in questions:
                 done += 1
                 key = f"judge:{generator}:{config}:{question['id']}"
@@ -215,25 +289,38 @@ async def judge_grid(
                     in_scope += 1
                     false_refuse += int(refused)
                     passed += int(cached["verdict"] == "pass")
-            rows.append(
-                {
-                    "generator": generator,
-                    "config": config,
-                    "pass_rate": passed / in_scope if in_scope else 0.0,
-                    "false_refusal": false_refuse / in_scope if in_scope else 0.0,
-                    "refusal_accuracy": refused_ok / off_topic if off_topic else 0.0,
-                    "n_in_scope": in_scope,
-                    "n_off_topic": off_topic,
-                }
-            )
+                    for name, values in scores.items():
+                        value = cached.get(name)
+                        if isinstance(value, (int, float)):
+                            values.append(float(value))
+            row = {
+                "generator": generator,
+                "config": config,
+                "pass_rate": passed / in_scope if in_scope else 0.0,
+                "false_refusal": false_refuse / in_scope if in_scope else 0.0,
+                "refusal_accuracy": refused_ok / off_topic if off_topic else 0.0,
+                "n_in_scope": in_scope,
+                "n_off_topic": off_topic,
+            }
+            for name, values in scores.items():
+                row[name] = sum(values) / len(values) if values else None
+            rows.append(row)
     return rows
 
 
+def is_refusal(answer: str) -> bool:
+    text = " ".join(answer.lower().split())
+    if answer.strip() == REFUSAL:
+        return True
+    return "không tìm thấy thông tin" in text and "học liệu" in text
+
+
 async def _judge_one(hub: ModelHub, question: dict, answer: str) -> dict:
-    refused = answer.strip() == REFUSAL
+    refused = is_refusal(answer)
     prompt = (
         "Chấm câu trả lời của trợ lý học tập. Chỉ trả về JSON với các khóa "
-        "correctness (1-5), refused (true/false), verdict (pass hoặc fail).\n"
+        "correctness (1-5), faithfulness (1-5), completeness (1-5), practicality (1-5), "
+        "citation_precision (0-1), refused (true/false), verdict (pass hoặc fail), rationale.\n"
         f"Câu hỏi: {question['question']}\n"
         f"Đáp án tham chiếu: {question['answer']}\n"
         f"Câu trả lời: {answer}\n"
@@ -260,6 +347,10 @@ async def _judge_one(hub: ModelHub, question: dict, answer: str) -> dict:
         "refused": refused or bool(parsed.get("refused")),
         "verdict": verdict,
         "correctness": parsed.get("correctness"),
+        "faithfulness": parsed.get("faithfulness"),
+        "completeness": parsed.get("completeness"),
+        "practicality": parsed.get("practicality"),
+        "citation_precision": parsed.get("citation_precision"),
         "raw": parsed,
     }
 
@@ -275,12 +366,23 @@ def _parse_json(text: str) -> dict:
         return {}
 
 
-def write_report(run_dir: Path, retrieval: list[dict], answers: list[dict], meta: dict) -> Path:
+def _fmt(value) -> str:
+    return "" if value is None else f"{value:.3f}"
+
+
+def write_report(
+    run_dir: Path,
+    retrieval: list[dict],
+    answers: list[dict],
+    meta: dict,
+    groups: list[dict] | None = None,
+) -> Path:
     lines = [
         "# Kết quả đánh giá demo",
         "",
         f"- Môn: {', '.join(meta['courses'])}",
         f"- Model: {meta['models']}",
+        f"- Bộ câu hỏi: {meta.get('questions', 'eval/data/demo_qa.jsonl')}",
         (
             f"- Câu hỏi: {meta['n_questions']} "
             f"({meta['n_in_scope']} trong phạm vi, {meta['n_off_topic']} ngoài phạm vi)"
@@ -289,22 +391,51 @@ def write_report(run_dir: Path, retrieval: list[dict], answers: list[dict], meta
         "",
         "## Phần 1: truy vấn",
         "",
-        "| Cấu hình | K | Hit@K | MRR@10 |",
-        "|---|---:|---:|---:|",
+        (
+            "| Cấu hình | K | Precision@K | Hit@K | nDCG@K | Recall@K | "
+            "Hit@K theo gold_unit_ids | MRR@10 |"
+        ),
+        "|---|---:|---:|---:|---:|---:|---:|---:|",
     ]
     for row in retrieval:
-        mrr = "" if row["mrr"] is None else f"{row['mrr']:.3f}"
-        lines.append(f"| {row['config']} | {row['k']} | {row['hit']:.3f} | {mrr} |")
+        lines.append(
+            f"| {row['config']} | {row['k']} | {_fmt(row.get('precision'))} | "
+            f"{row['hit']:.3f} | {_fmt(row.get('ndcg'))} | {_fmt(row.get('recall'))} | "
+            f"{_fmt(row.get('gold_hit'))} | {_fmt(row['mrr'])} |"
+        )
+    if groups:
+        names = sorted({row["group"] for row in groups})
+        lines += [
+            "",
+            "### Hit@10 theo nhóm câu hỏi",
+            "",
+            "| Cấu hình | " + " | ".join(names) + " |",
+            "|---|" + "---:|" * len(names),
+        ]
+        for config in CONFIGS:
+            cells = []
+            for name in names:
+                row = next(
+                    item for item in groups if item["config"] == config and item["group"] == name
+                )
+                cells.append(f"{row['hits']}/{row['n']}")
+            lines.append(f"| {config} | " + " | ".join(cells) + " |")
     lines += [
         "",
         "## Phần 2: câu trả lời, mọi cấu hình × mọi model sinh",
         "",
-        "| Model sinh | Cấu hình | Tỷ lệ đạt | Từ chối nhầm | Từ chối đúng câu ngoài phạm vi |",
-        "|---|---|---:|---:|---:|",
+        (
+            "| Model sinh | Cấu hình | Tỷ lệ đạt | Đúng đắn | Trung thực | Đầy đủ | "
+            "Thực tiễn | Trích dẫn | Từ chối nhầm | Từ chối đúng câu ngoài phạm vi |"
+        ),
+        "|---|---|---:|---:|---:|---:|---:|---:|---:|---:|",
     ]
     for row in answers:
         lines.append(
             f"| {row['generator']} | {row['config']} | {row['pass_rate']:.3f} | "
+            f"{_fmt(row.get('correctness'))} | {_fmt(row.get('faithfulness'))} | "
+            f"{_fmt(row.get('completeness'))} | {_fmt(row.get('practicality'))} | "
+            f"{_fmt(row.get('citation_precision'))} | "
             f"{row['false_refusal']:.3f} | {row['refusal_accuracy']:.3f} |"
         )
     path = run_dir / "report.md"
@@ -315,6 +446,10 @@ def write_report(run_dir: Path, retrieval: list[dict], answers: list[dict], meta
     (run_dir / "answers.json").write_text(
         json.dumps(answers, ensure_ascii=False, indent=2), encoding="utf-8"
     )
+    if groups is not None:
+        (run_dir / "retrieval_groups.json").write_text(
+            json.dumps(groups, ensure_ascii=False, indent=2), encoding="utf-8"
+        )
     return path
 
 

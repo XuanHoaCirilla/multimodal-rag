@@ -14,6 +14,7 @@ from rag import local
 from rag.core.config import PROJECT_ROOT, load_models_config, resolve_models_file
 from rag.core.progress import Progress
 from rag.demo import ask
+from rag.eval.qa_generate import generate_questions, save_questions
 from rag.eval.run import (
     CONFIGS,
     GENERATORS,
@@ -23,6 +24,7 @@ from rag.eval.run import (
     load_questions,
     retrieve_all,
     score_retrieval,
+    score_retrieval_groups,
     write_report,
 )
 from rag.index.embed import embed_pending, index_id_for
@@ -461,6 +463,27 @@ def demo_cmd(
     progress.stage("Demo xong")
 
 
+qa_app = typer.Typer(no_args_is_help=True, help="Sinh bộ câu hỏi đánh giá")
+app.add_typer(qa_app, name="qa")
+
+
+@qa_app.command("generate")
+def qa_generate_cmd(models: ModelsFile = None) -> None:
+    """Sinh câu hỏi IT002/IT003 theo 5 nhóm của Option A. Mỗi câu được checkpoint."""
+    models = _models_or_local(models)
+    progress = _progress()
+    progress.stage("Sinh bộ câu hỏi theo phân bố Option A")
+    _ensure_servers(models, ["chat-large", "embed"], progress)
+    hub = ModelHub.from_config(models)
+    items = run_sync(generate_questions(hub, progress))
+    path = save_questions(items)
+    in_scope = sum(not item["off_topic"] for item in items)
+    progress(
+        f"Đã ghi {len(items)} câu vào {path}: "
+        f"{in_scope} trong phạm vi, {len(items) - in_scope} ngoài phạm vi"
+    )
+
+
 @app.command("eval")
 def eval_cmd(
     course: CourseOpt = None,
@@ -468,12 +491,20 @@ def eval_cmd(
     name: Annotated[
         str, typer.Option("--name", help="Thư mục kết quả trong eval/runs")
     ] = "demo-local",
+    questions_file: Annotated[
+        Path | None,
+        typer.Option("--questions", help="File câu hỏi JSONL"),
+    ] = None,
 ) -> None:
     """Chạy phần 1 (4 cấu hình truy vấn) và phần 2 (mọi cấu hình × 3 model sinh)."""
     models = _models_or_local(models)
     courses = course or DEMO_COURSES
     progress = _progress()
-    questions = load_questions(PROJECT_ROOT / "eval" / "data" / "demo_qa.jsonl")
+    question_path = questions_file or (PROJECT_ROOT / "eval" / "data" / "demo_qa.jsonl")
+    if not question_path.is_absolute():
+        question_path = PROJECT_ROOT / question_path
+    questions = load_questions(question_path)
+    progress(f"Bộ câu hỏi: {question_path}")
     run_dir = PROJECT_ROOT / "eval" / "runs" / name
     run_dir.mkdir(parents=True, exist_ok=True)
     checkpoints = Checkpoints(run_dir / "checkpoint.sqlite")
@@ -490,6 +521,7 @@ def eval_cmd(
         finally:
             store.close()
         retrieval_rows = score_retrieval(questions, retrieved)
+        group_rows = score_retrieval_groups(questions, retrieved)
         for row in retrieval_rows:
             progress(f"{row['config']} Hit@{row['k']} = {row['hit']:.3f}")
 
@@ -521,7 +553,9 @@ def eval_cmd(
                 "n_questions": len(questions),
                 "n_in_scope": sum(not item["off_topic"] for item in questions),
                 "n_off_topic": sum(item["off_topic"] for item in questions),
+                "questions": str(question_path.relative_to(PROJECT_ROOT)),
             },
+            groups=group_rows,
         )
         progress(f"Đã ghi báo cáo {report}")
         console.print(report.read_text(encoding="utf-8"))

@@ -9,7 +9,7 @@ from rag.generate.answer import REFUSAL, answer_question
 from rag.index.embed import index_id_for
 from rag.index.store import IndexStore
 from rag.models.hub import ModelHub
-from rag.retrieve.search import BM25, dense_search, rrf
+from rag.retrieve.search import BM25, dense_search, rrf, split_corpus
 
 Progress = Callable[[str], None]
 
@@ -54,12 +54,22 @@ async def ask(
     corpus = [
         (unit, vector) for unit, vector in store.vectors_for(index_id, courses) if unit.text.strip()
     ]
-    log(f"Dense corpus: {len(corpus)} vector")
-    dense_hits = dense_search(query_vector, corpus, k=30)
+    text_corpus, visual_corpus = split_corpus(corpus)
+    log(f"Dense text: {len(text_corpus)} vector; visual: {len(visual_corpus)} vector")
+    dense_hits = dense_search(query_vector, text_corpus, k=30)
     _show(log, "Top dense", dense_hits)
+    visual_hits = dense_search(query_vector, visual_corpus, k=30)
+    _show(log, "Top visual", visual_hits)
 
     log("R3 hybrid RRF...")
-    fused = rrf([[unit for unit, _ in bm25_hits], [unit for unit, _ in dense_hits]], k=30)
+    fused = rrf(
+        [
+            [unit for unit, _ in bm25_hits],
+            [unit for unit, _ in dense_hits],
+            [unit for unit, _ in visual_hits],
+        ],
+        k=30,
+    )
     _show(log, "Top hybrid", fused)
 
     log("R4 rerank...")

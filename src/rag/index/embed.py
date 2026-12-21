@@ -125,7 +125,7 @@ def _worth_retry(exc: Exception) -> bool:
 
 def _to_input(unit: KnowledgeUnit) -> EmbedInput:
     image = None
-    if unit.image_path and not unit.text.strip():
+    if unit.image_path:
         from rag.ingest.caption import resolve_image
 
         image = ImageInput.from_path(resolve_image(unit.image_path))

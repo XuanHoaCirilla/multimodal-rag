@@ -49,6 +49,17 @@ class BM25:
         return scores[:k]
 
 
+VISUAL_MODALITIES = {"image", "page_image", "keyframe"}
+
+
+def split_corpus(
+    corpus: list[tuple[KnowledgeUnit, list[float]]],
+) -> tuple[list[tuple[KnowledgeUnit, list[float]]], list[tuple[KnowledgeUnit, list[float]]]]:
+    text = [item for item in corpus if item[0].modality not in VISUAL_MODALITIES]
+    visual = [item for item in corpus if item[0].modality in VISUAL_MODALITIES]
+    return text, visual
+
+
 def dense_search(
     query_vector: list[float],
     corpus: list[tuple[KnowledgeUnit, list[float]]],
