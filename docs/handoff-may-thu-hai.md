@@ -117,7 +117,7 @@ uv run pytest -q
 
 `rag models show` phải hiện các model cục bộ ở bảng trên. Cột API key của model cục bộ có thể ghi thiếu key. Điều đó bình thường, vì các server chạy trên `127.0.0.1` và không cần key.
 
-Không tạo `.env`. Khi không có `.env`, các lệnh demo tự dùng `configs/models.local.yaml`. Vẫn nên truyền `--models configs/models.local.yaml` để chắc chắn hai máy dùng cùng cấu hình.
+Không tạo `.env`. Nếu không truyền `--models`, code mặc định dùng `configs/models.yaml` (cấu hình API). Vì vậy luôn truyền `--models configs/models.local.yaml` cho các bước có model để chắc chắn không gọi API và hai máy dùng cùng cấu hình.
 
 ## 5. Chạy 5 môn được giao
 
@@ -133,11 +133,13 @@ Chạy lần lượt 4 lệnh dưới đây. Mỗi lệnh tự bỏ qua phần �
 COURSES=(--course IT007 --course IT012 --course MA003 --course MA004 --course MA006)
 MODELS=(--models configs/models.local.yaml)
 
-uv run rag ingest "${COURSES[@]}"
+uv run rag ingest "${COURSES[@]}" "${MODELS[@]}"
 uv run rag visual "${COURSES[@]}"
 uv run rag caption "${COURSES[@]}" "${MODELS[@]}"
 uv run rag embed "${COURSES[@]}" "${MODELS[@]}"
 ```
+
+`embed` là bước bắt buộc: đây là bước tạo vector tìm kiếm cho các đơn vị đã ingest, không được bỏ qua.
 
 Thứ tự này bắt buộc:
 
