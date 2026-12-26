@@ -28,6 +28,7 @@ from rag.eval.run import (
     write_report,
 )
 from rag.index.embed import embed_pending, index_id_for
+from rag.index.merge import merge_index
 from rag.index.store import IndexStore
 from rag.ingest.caption import caption_images
 from rag.ingest.run import ingest
@@ -327,6 +328,45 @@ def index_run(
     embed_cmd(models=models, overrides=overrides, force=force, limit=None, course=course)
     if result["failed"]:
         raise typer.Exit(code=1)
+
+
+@index_app.command("merge")
+def index_merge(
+    incoming: Annotated[
+        Path,
+        typer.Option(
+            "--from",
+            help="Thư mục artifacts hoặc file index.sqlite của máy kia",
+        ),
+    ],
+    course: CourseOpt = None,
+    models: ModelsFile = None,
+    dry_run: Annotated[
+        bool,
+        typer.Option("--dry-run", help="Chỉ kiểm tra, chưa ghi vào chỉ mục máy này"),
+    ] = False,
+) -> None:
+    """Gom chỉ mục và ảnh của máy kia vào artifacts/index.sqlite trên máy này."""
+    models = _models_or_local(models)
+    hub = ModelHub.from_config(models, cache=False)
+    index_id = index_id_for(hub.spec("embedding"))
+    try:
+        summary = merge_index(
+            incoming,
+            index_id=index_id,
+            courses=course,
+            dry_run=dry_run,
+            progress=_progress(),
+        )
+    except (FileNotFoundError, ValueError) as exc:
+        console.print(f"[red]Không gom được[/red] {exc}")
+        raise typer.Exit(code=1) from exc
+    console.print(
+        f"Gom xong: {summary['units']} đơn vị, {summary['vectors']} vector, "
+        f"{summary['files']} file."
+    )
+    if not dry_run:
+        console.print("Kiểm tra lại bằng: uv run rag status --models configs/models.local.yaml")
 
 
 @app.command("status")
