@@ -18,6 +18,19 @@ def test_every_role_builds_offline(path):
         assert hub.get(role).spec.model
 
 
+def test_default_models_match_experiment_roles():
+    config = load_models_config("configs/models.yaml")
+
+    assert config.role("embedding").model == "google/gemini-embedding-2"
+    assert config.role("embedding").provider == "openrouter"
+    assert config.role("reranker").model == "qwen3-reranker-0.6b"
+    assert config.role("generators.small").model == "qwen3.5-0.8b"
+    assert config.role("generators.medium").model == "qwen3.5-2b"
+    assert config.role("generators.large").model == "qwen3.5-4b"
+    assert config.role("judge").model == "openai/gpt-5.4-nano"
+    assert config.role("judge").provider == "openrouter"
+
+
 @pytest.mark.parametrize("path", GRID_FILES)
 def test_grid_references_existing_roles(path):
     grid = yaml.safe_load((PROJECT_ROOT / path).read_text(encoding="utf-8"))

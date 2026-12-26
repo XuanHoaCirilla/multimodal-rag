@@ -219,13 +219,26 @@ class IndexStore:
         self._conn.execute("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)", (key, value))
         self._conn.commit()
 
-    def counts(self, index_id: str | None = None) -> dict[str, int]:
+    def counts(self, index_id: str | None = None, supports_images: bool = False) -> dict[str, int]:
         files = self._conn.execute("SELECT status, COUNT(*) FROM files GROUP BY status").fetchall()
         by_status = {status: count for status, count in files}
         units = self._conn.execute("SELECT COUNT(*) FROM units").fetchone()[0]
         with_text = self._conn.execute(
             "SELECT COUNT(*) FROM units WHERE json_extract(payload, '$.text') != ''"
         ).fetchone()[0]
+        if supports_images:
+            embeddable = self._conn.execute(
+                """
+                SELECT COUNT(*) FROM units
+                WHERE json_extract(payload, '$.text') != ''
+                   OR (
+                        json_extract(payload, '$.image_path') IS NOT NULL
+                        AND json_extract(payload, '$.image_path') != ''
+                   )
+                """
+            ).fetchone()[0]
+        else:
+            embeddable = with_text
         images = self._conn.execute(
             "SELECT COUNT(*) FROM units WHERE json_extract(payload, '$.modality') = 'image' "
             "AND json_extract(payload, '$.text') = ''"
@@ -249,6 +262,7 @@ class IndexStore:
             "files_total": sum(by_status.values()),
             "units": units,
             "units_with_text": with_text,
+            "embeddable": embeddable,
             "image_units": images,
             "low_text_pages": low_text,
             "embedded": embedded,

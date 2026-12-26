@@ -11,7 +11,7 @@ from rich.console import Console
 from rich.table import Table
 
 from rag import local
-from rag.core.config import PROJECT_ROOT, load_models_config, resolve_models_file
+from rag.core.config import PROJECT_ROOT, ModelsConfig, load_models_config, resolve_models_file
 from rag.core.progress import Progress
 from rag.demo import ask
 from rag.eval.qa_generate import generate_questions, save_questions
@@ -46,7 +46,6 @@ app.add_typer(models_app, name="models")
 app.add_typer(local_app, name="local")
 app.add_typer(index_app, name="index")
 console = Console(soft_wrap=True)
-LOCAL_MODELS = PROJECT_ROOT / "configs" / "models.local.yaml"
 DEMO_COURSES = ["IT002", "IT003"]
 
 ModelsFile = Annotated[
@@ -70,7 +69,12 @@ def show(models: ModelsFile = None, overrides: Overrides = None) -> None:
         table.add_column(column, overflow="fold")
     for name, spec in config.iter_roles():
         provider = config.providers[spec.provider]
-        has_key = "có" if provider.api_key() else f"thiếu {provider.api_key_env}"
+        if not provider.api_key_env:
+            has_key = "không cần"
+        elif provider.api_key():
+            has_key = "có"
+        else:
+            has_key = f"thiếu {provider.api_key_env}"
         table.add_row(name, spec.capability, spec.provider, provider.kind, spec.model, has_key)
     console.print(table)
     for alias, target in config.aliases.items():
@@ -184,32 +188,22 @@ def _progress() -> Progress:
     return Progress(lambda message: console.print(message))
 
 
-def _models_or_local(models: Path | None) -> Path | None:
-    if models is not None:
-        return models
-    if (PROJECT_ROOT / ".env").exists():
-        return None
-    console.print("Chưa có .env, demo dùng configs/models.local.yaml")
-    return LOCAL_MODELS
+def _role_urls(config: ModelsConfig, role: str) -> str:
+    provider = config.providers[config.role(role).provider]
+    return " ".join(filter(None, [provider.openai_base_url, provider.base_url]))
 
 
-def _ensure_servers(models: Path | None, names: list[str], progress: Progress) -> None:
+def _ensure_servers(models: Path | None, roles: list[str], progress: Progress) -> None:
+    """Start a local server only when one of these roles points at its port."""
     config = load_models_config(models)
-    urls = " ".join(
-        filter(
-            None,
-            [
-                config.providers[config.role("embedding").provider].openai_base_url,
-                config.providers[config.role("reranker").provider].base_url,
-                config.providers[config.role("generator").provider].openai_base_url,
-                config.providers[config.role("captioner").provider].openai_base_url,
-            ],
-        )
-    )
-    if "127.0.0.1" not in urls and "localhost" not in urls:
-        return
     manifest = local.load_manifest()
-    for name in names:
+    needed: list[str] = []
+    for role in roles:
+        urls = _role_urls(config, role)
+        for server in manifest.servers:
+            if str(server.port) in urls and server.name not in needed:
+                needed.append(server.name)
+    for name in needed:
         server = next(item for item in manifest.servers if item.name == name)
         if local.healthy(server):
             progress(f"Server {name} đã sẵn sàng")
@@ -219,10 +213,6 @@ def _ensure_servers(models: Path | None, names: list[str], progress: Progress) -
         if problems:
             raise typer.BadParameter("; ".join(problems))
         progress(f"Server {name} sẵn sàng tại {server.url}")
-
-
-def _ensure_local_embedder(models: Path | None) -> None:
-    _ensure_servers(models, ["embed"], _progress())
 
 
 @app.command("ingest")
@@ -269,7 +259,7 @@ def embed_cmd(
 ) -> None:
     """Nhúng các đơn vị chưa có vector. Chạy lại sẽ tiếp tục từ lô đã lưu."""
     progress = _progress()
-    _ensure_local_embedder(models)
+    _ensure_servers(models, ["embedding"], progress)
     hub = ModelHub.from_config(models, overrides)
     store = IndexStore()
     try:
@@ -296,7 +286,7 @@ def embed_cmd(
         store.close()
     console.print(
         f"Embedding xong lượt này: {counts['saved_this_run']} vector mới. "
-        f"Đã nhúng {counts['embedded']} / {counts['units_with_text']} đơn vị có chữ. "
+        f"Đã nhúng {counts['embedded']} / {counts['embeddable']} đơn vị cần nhúng. "
         f"index {counts['index_id']}."
     )
 
@@ -347,7 +337,6 @@ def index_merge(
     ] = False,
 ) -> None:
     """Gom chỉ mục và ảnh của máy kia vào artifacts/index.sqlite trên máy này."""
-    models = _models_or_local(models)
     hub = ModelHub.from_config(models, cache=False)
     index_id = index_id_for(hub.spec("embedding"))
     try:
@@ -366,7 +355,7 @@ def index_merge(
         f"{summary['files']} file."
     )
     if not dry_run:
-        console.print("Kiểm tra lại bằng: uv run rag status --models configs/models.local.yaml")
+        console.print("Kiểm tra lại bằng: uv run rag status")
 
 
 @app.command("status")
@@ -376,13 +365,14 @@ def index_status(models: ModelsFile = None) -> None:
     hub = ModelHub.from_config(models, cache=False)
     spec = hub.spec("embedding")
     index_id = index_id_for(spec)
+    supports_images = bool(getattr(hub.embedder(), "supports_images", False))
     store = IndexStore()
     try:
-        counts = store.counts(index_id)
+        counts = store.counts(index_id, supports_images=supports_images)
         errors = store.errors()
     finally:
         store.close()
-    pending = max(counts["units_with_text"] - counts["embedded"], 0)
+    pending = max(counts["embeddable"] - counts["embedded"], 0)
     table = Table(title=f"Index {spec.model} ({index_id})")
     table.add_column("Mục")
     table.add_column("Số", justify="right")
@@ -391,6 +381,7 @@ def index_status(models: ModelsFile = None) -> None:
         ("File lỗi", "files_error"),
         ("Đơn vị", "units"),
         ("Đơn vị có chữ", "units_with_text"),
+        ("Đơn vị cần nhúng", "embeddable"),
         ("Đã embedding", "embedded"),
         ("Ảnh chờ caption", "image_units"),
         ("Trang ít chữ", "low_text_pages"),
@@ -424,9 +415,8 @@ def caption_cmd(
     course: CourseOpt = None, models: ModelsFile = None, overrides: Overrides = None
 ) -> None:
     """Mô tả ảnh chưa có chữ. Mỗi ảnh được lưu ngay, chạy lại sẽ bỏ qua ảnh đã xong."""
-    models = _models_or_local(models)
     progress = _progress()
-    _ensure_servers(models, ["chat-large"], progress)
+    _ensure_servers(models, ["captioner"], progress)
     hub = ModelHub.from_config(models, overrides)
     store = IndexStore()
     try:
@@ -445,10 +435,9 @@ def ask_cmd(
     models: ModelsFile = None,
 ) -> None:
     """Chạy luồng hỏi: BM25, dense, hybrid, rerank, rồi sinh câu trả lời có trích dẫn."""
-    models = _models_or_local(models)
     courses = course or DEMO_COURSES
     progress = _progress()
-    _ensure_servers(models, ["embed", "rerank", "chat-medium"], progress)
+    _ensure_servers(models, ["embedding", "reranker", "generator"], progress)
     hub = ModelHub.from_config(models)
     store = IndexStore()
     try:
@@ -463,7 +452,6 @@ def demo_cmd(
     models: ModelsFile = None,
 ) -> None:
     """Demo 2 môn: ingest, caption ảnh, embedding, rồi hỏi thử. In tiến độ từng bước."""
-    models = _models_or_local(models)
     courses = course or DEMO_COURSES
     progress = _progress()
     progress.stage(f"Demo {', '.join(courses)}")
@@ -481,7 +469,7 @@ def demo_cmd(
     )
 
     progress.stage("2/5 Caption ảnh")
-    _ensure_servers(models, ["chat-large"], progress)
+    _ensure_servers(models, ["captioner"], progress)
     hub = ModelHub.from_config(models)
     store = IndexStore()
     try:
@@ -510,10 +498,9 @@ app.add_typer(qa_app, name="qa")
 @qa_app.command("generate")
 def qa_generate_cmd(models: ModelsFile = None) -> None:
     """Sinh câu hỏi IT002/IT003 theo 5 nhóm của Option A. Mỗi câu được checkpoint."""
-    models = _models_or_local(models)
     progress = _progress()
     progress.stage("Sinh bộ câu hỏi theo phân bố Option A")
-    _ensure_servers(models, ["chat-large", "embed"], progress)
+    _ensure_servers(models, ["qa_writer", "embedding", "judge"], progress)
     hub = ModelHub.from_config(models)
     items = run_sync(generate_questions(hub, progress))
     path = save_questions(items)
@@ -537,7 +524,6 @@ def eval_cmd(
     ] = None,
 ) -> None:
     """Chạy phần 1 (4 cấu hình truy vấn) và phần 2 (mọi cấu hình × 3 model sinh)."""
-    models = _models_or_local(models)
     courses = course or DEMO_COURSES
     progress = _progress()
     question_path = questions_file or (PROJECT_ROOT / "eval" / "data" / "demo_qa.jsonl")
@@ -551,7 +537,7 @@ def eval_cmd(
     progress.stage(f"Eval {', '.join(courses)}: {len(questions)} câu")
     try:
         progress.stage("Phần 1: truy vấn")
-        _ensure_servers(models, ["embed", "rerank"], progress)
+        _ensure_servers(models, ["embedding", "reranker"], progress)
         hub = ModelHub.from_config(models)
         store = IndexStore()
         try:
@@ -567,20 +553,15 @@ def eval_cmd(
 
         progress.stage("Phần 2: sinh câu trả lời")
         local.stop(local.load_manifest(), ["rerank"])
-        servers = {
-            "generators.small": "chat-small",
-            "generators.medium": "chat-medium",
-            "generators.large": "chat-large",
-        }
         for generator in GENERATORS:
             local.stop(local.load_manifest(), ["chat-small", "chat-medium", "chat-large"])
-            _ensure_servers(models, ["embed", servers[generator]], progress)
+            _ensure_servers(models, [generator], progress)
             hub = ModelHub.from_config(models)
             run_sync(generate_grid(hub, questions, retrieved, checkpoints, progress, generator))
 
         progress.stage("Phần 2: judge")
-        local.stop(local.load_manifest(), ["chat-small", "chat-medium", "chat-large"])
-        _ensure_servers(models, ["chat-large"], progress)
+        local.stop(local.load_manifest(), ["chat-small", "chat-medium", "chat-large", "rerank"])
+        _ensure_servers(models, ["judge"], progress)
         hub = ModelHub.from_config(models)
         answer_rows = run_sync(judge_grid(hub, questions, checkpoints, progress, retrieved))
         report = write_report(

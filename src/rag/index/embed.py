@@ -92,7 +92,7 @@ async def embed_pending(
         pct = 100.0 * saved / len(pending)
         log(f"embed [{saved}/{len(pending)} {pct:.0f}%, còn khoảng {remain:.0f}s] index {index_id}")
 
-    counts = store.counts(index_id)
+    counts = store.counts(index_id, supports_images=supports_images)
     counts["saved_this_run"] = saved
     counts["pending_before"] = len(pending)
     counts["index_id"] = index_id  # type: ignore[assignment]

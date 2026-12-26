@@ -2,7 +2,9 @@
 #   Tải:   HF_TOKEN=... uv run rag local download     (~8,4 GB vào thư mục models/)
 #   Chạy:  uv run rag local serve                      (llama.cpp, mỗi model một cổng)
 #   Dừng:  uv run rag local stop
-# Dùng kèm configs/models.local.yaml. Chạy cả 5 server tốn khoảng 8 GB RAM.
+# Server cục bộ cho configs/models.yaml và configs/models.local.yaml.
+# configs/models.yaml dùng chat-small, chat-medium, chat-large và rerank.
+# Server embed chỉ dùng khi chạy profile offline configs/models.local.yaml.
 models_dir: models
 
 downloads:
@@ -19,7 +21,7 @@ downloads:
   - repo: mlx-community/whisper-large-v3-turbo
     files: [config.json, weights.safetensors]
 
-# Cổng phải khớp với providers trong configs/models.local.yaml.
+# Cổng phải khớp với providers trong configs/models.yaml và configs/models.local.yaml.
 # --ctx-size chia đều cho các slot của --parallel.
 servers:
   - name: chat-small

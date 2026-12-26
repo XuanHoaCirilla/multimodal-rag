@@ -3,35 +3,37 @@
 File này dành cho máy thứ hai. Mục tiêu là cài cùng môi trường với máy gốc, chạy phần môn được giao, rồi gửi kết quả về để gom. Chưa đánh giá trên máy này.
 
 Ngày chốt phân công: 26/12/2026.  
-Nhánh code lúc bàn giao: `develop`, commit `ea6d317`.  
+Nhánh code lúc bàn giao: `develop`. Commit `ea6d317` là mốc trước khi đổi model. Máy thứ hai phải chạy bản code đã có `configs/models.yaml` với Gemini Embedding 2.  
 Repo: `https://github.com/XuanHoaCirilla/multimodal-rag.git`
 
 ## 1. Phân công
 
 | Máy | Môn | Việc |
 |---|---|---|
-| Máy gốc | IT001, IT002, IT003, IT004, IT005 | IT002 và IT003 đã embedding đủ. Máy gốc còn chạy IT001, IT004 và IT005. |
+| Máy gốc | IT001, IT002, IT003, IT004, IT005 | Chạy ingest, visual, caption và embedding bằng Gemini Embedding 2 cho 5 môn này. Vector cũ của IT002 và IT003 không dùng lại được. |
 | Máy thứ hai | IT007, IT012, MA003, MA004, MA006 | Chạy ingest, visual, caption và embedding cho đúng 5 môn này. |
 
 Hiện trạng lúc bàn giao trên máy gốc:
 
 - Cả 10 môn đã có đơn vị chữ và transcript.
-- Chỉ IT002 và IT003 đã có vector, ảnh trang và keyframe.
+- IT002 và IT003 đã có ảnh trang, keyframe và vector của model cũ `qwen3-embedding-0.6b`. Vector đó thuộc chỉ mục khác, không dùng cho lần chạy Gemini.
 - IT007, IT012, MA003, MA004 và MA006 chưa có `page_image` và `keyframe`.
 - Ảnh rời của MA003, MA004 và MA006 chưa có caption.
 - Máy thứ hai phải tự chạy lại 5 môn của mình trên chỉ mục mới. Không dùng `artifacts/index.sqlite` của máy gốc làm điểm bắt đầu.
 
-Lần chạy này dùng model cục bộ trong [configs/models.local.yaml](../configs/models.local.yaml). Không cần API key.
+Lần chạy này dùng [configs/models.yaml](../configs/models.yaml). Đây là cấu hình mặc định của mọi lệnh. Không truyền `configs/models.local.yaml`.
 
-| Vai trò | Model |
-|---|---|
-| Embedding | qwen3-embedding-0.6b |
-| Rerank | qwen3-reranker-0.6b |
-| Chat small / medium / large | Qwen3.5-0.8B / 2B / 4B |
-| Caption | Qwen3.5-4B |
-| Nhận dạng giọng nói | whisper-large-v3-turbo |
+| Vai trò | Model | Chạy ở đâu |
+|---|---|---|
+| Embedding | google/gemini-embedding-2 | OpenRouter, cần `OPEN_ROUTER_API_KEY` |
+| Rerank | qwen3-reranker-0.6b | Local, cổng 8091. Máy thứ hai không cần bật ở bước embedding. |
+| Generator nhỏ / vừa / lớn | Qwen3.5-0.8B / Qwen3.5-2B / Qwen3.5-4B | Local. Máy thứ hai không sinh câu trả lời. |
+| Judge | openai/gpt-5.4-nano | OpenRouter, cùng key với embedding. Chỉ máy đánh giá dùng. |
+| Caption | Qwen3.5-4B | Local, cổng 8083 |
+| Viết câu hỏi | Qwen3.5-4B | Local. Máy thứ hai không sinh câu hỏi. |
+| Nhận dạng giọng nói | whisper-large-v3-turbo | Local MLX |
 
-Hai máy phải dùng cùng file cấu hình này. Mã chỉ mục embedding được tính từ provider, tên model và tham số. Khác cấu hình thì vector không gom chung được.
+Hai máy phải dùng cùng file cấu hình này. Mã chỉ mục embedding được tính từ provider, tên model và tham số. Khác cấu hình thì vector không gom chung được. Vector Gemini có 1536 chiều và nhận cả chữ lẫn ảnh.
 
 ## 2. Những thứ Git không chứa
 
@@ -43,7 +45,7 @@ Các thư mục sau bị bỏ qua bởi `.gitignore`. Phải copy riêng sang m�
 | `models/` | khoảng 7,8 GB | Copy, hoặc tải lại bằng lệnh ở mục 4. |
 | `artifacts/` | máy gốc đang giữ chỉ mục demo | Không copy sang máy thứ hai. |
 | `eval/runs/` | kết quả đánh giá máy gốc | Không cần cho phần việc của máy thứ hai. |
-| `.env` | máy gốc không có file này | Không tạo `.env`. |
+| `.env` | key API | Máy thứ hai cần `OPEN_ROUTER_API_KEY` trong `.env` ở thư mục gốc repo. Không gửi key trong file Markdown hay chat công khai. |
 
 Cấu trúc dữ liệu phải giữ nguyên:
 
@@ -92,7 +94,7 @@ git checkout develop
 git rev-parse HEAD
 ```
 
-Commit phải là `ea6d317`, hoặc commit mới hơn nếu máy gốc đã đẩy code bàn giao lên cùng nhánh. Nếu máy gốc gửi kèm thay đổi chưa có trên Git, dùng đúng bản code đó.
+Commit phải mới hơn `ea6d317` và đã chứa bộ model trong `configs/models.yaml`: embedding `google/gemini-embedding-2` và judge `openai/gpt-5.4-nano` qua OpenRouter, generator Qwen3.5 local, reranker `qwen3-reranker-0.6b`. Nếu máy gốc gửi kèm thay đổi chưa có trên Git, dùng đúng bản code đó. Không chạy lại bằng commit cũ.
 
 Copy `data/rag-uit-cntt/` vào repo. Sau đó cài thư viện:
 
@@ -108,16 +110,24 @@ uv run rag local download
 
 Lệnh này tải khoảng 8,4 GB vào `models/`, theo [configs/local-models.yaml](../configs/local-models.yaml).
 
+Tạo `.env` ở thư mục gốc repo, không đặt trong `docs/`:
+
+```bash
+cp .env.example .env
+```
+
+Điền `OPEN_ROUTER_API_KEY`. Embedding và judge đều dùng key này.
+
 Kiểm tra cấu hình và test:
 
 ```bash
-uv run rag models show --models configs/models.local.yaml
+uv run rag models show
 uv run pytest -q
 ```
 
-`rag models show` phải hiện các model cục bộ ở bảng trên. Cột API key của model cục bộ có thể ghi thiếu key. Điều đó bình thường, vì các server chạy trên `127.0.0.1` và không cần key.
+`rag models show` phải hiện `google/gemini-embedding-2`, `qwen3-reranker-0.6b`, Qwen3.5 0.8B/2B/4B và `openai/gpt-5.4-nano`. Cột API key của model local ghi `không cần`. Role embedding và judge phải ghi `có` trước khi chạy `embed`.
 
-Không tạo `.env`. Nếu không truyền `--models`, code mặc định dùng `configs/models.yaml` (cấu hình API). Vì vậy luôn truyền `--models configs/models.local.yaml` cho các bước có model để chắc chắn không gọi API và hai máy dùng cùng cấu hình.
+Không truyền `--models configs/models.local.yaml`. File đó là profile offline cũ, dùng embedding `qwen3-embedding-0.6b`. Nếu một máy dùng file đó, vector không gom được với máy kia.
 
 ## 5. Chạy 5 môn được giao
 
@@ -131,12 +141,11 @@ Chạy lần lượt 4 lệnh dưới đây. Mỗi lệnh tự bỏ qua phần �
 
 ```bash
 COURSES=(--course IT007 --course IT012 --course MA003 --course MA004 --course MA006)
-MODELS=(--models configs/models.local.yaml)
 
-uv run rag ingest "${COURSES[@]}" "${MODELS[@]}"
+uv run rag ingest "${COURSES[@]}"
 uv run rag visual "${COURSES[@]}"
-uv run rag caption "${COURSES[@]}" "${MODELS[@]}"
-uv run rag embed "${COURSES[@]}" "${MODELS[@]}"
+uv run rag caption "${COURSES[@]}"
+uv run rag embed "${COURSES[@]}"
 ```
 
 `embed` là bước bắt buộc: đây là bước tạo vector tìm kiếm cho các đơn vị đã ingest, không được bỏ qua.
@@ -146,17 +155,17 @@ Thứ tự này bắt buộc:
 1. `ingest` đọc PDF, Markdown, phụ đề VTT, ảnh và file Office. Video thiếu phụ đề được nhận dạng giọng nói.
 2. `visual` render trang PDF và lấy keyframe từ MP4.
 3. `caption` mô tả ảnh trang, keyframe và ảnh rời chưa có chữ. Bước này dùng model Qwen3.5-4B.
-4. `embed` tạo vector cho các đơn vị đã có chữ. Phải chạy sau `caption`, vì caption làm đổi nội dung đơn vị.
+4. `embed` gọi `google/gemini-embedding-2` qua OpenRouter để tạo vector chữ và vector ảnh. Phải chạy sau `caption`, vì caption làm đổi nội dung đơn vị. Lệnh này cần mạng và `OPEN_ROUTER_API_KEY`. Nếu mất mạng, chạy lại cùng lệnh để tiếp tục từ lô đã lưu.
 
 Theo dõi tiến độ ở một Terminal khác:
 
 ```bash
 tail -f artifacts/progress.log
-uv run rag status --models configs/models.local.yaml
+uv run rag status
 uv run rag local status
 ```
 
-`rag caption` và `rag embed` tự bật server cục bộ cần dùng. Không cần chạy `rag local serve` trước, trừ khi muốn kiểm tra server bằng `rag local status`.
+`rag caption` tự bật server Qwen3.5-4B. `rag embed` gọi OpenRouter, không bật server embedding local. Không cần chạy `rag local serve` trước, trừ khi muốn kiểm tra server bằng `rag local status`.
 
 Máy 16 GB không nạp đồng thời cả ba model chat. Các lệnh trên chỉ bật server cần cho từng bước. Không tự chạy thêm `chat-small`, `chat-medium` và `chat-large` cùng lúc.
 
@@ -182,19 +191,19 @@ Cũng không chạy lại IT001 đến IT005 trên máy này.
 Chạy:
 
 ```bash
-uv run rag status --models configs/models.local.yaml
+uv run rag status
 ```
 
-Với 5 môn được giao, cần thấy:
+`rag status` phải ghi `Index google/gemini-embedding-2`. Với 5 môn được giao, cần thấy:
 
 - Các file đã ingest, trừ những file Office lỗi đã ghi lại.
-- Số đơn vị đã embedding bằng số đơn vị có chữ.
+- Cột `Còn phải embedding` bằng 0. Với Gemini, số này gồm cả đơn vị ảnh có file hình.
 - Không còn ảnh chờ caption, hoặc chỉ còn ảnh caption lỗi đã ghi lại.
 
 Lưu log:
 
 ```bash
-uv run rag status --models configs/models.local.yaml > artifacts/status-may-thu-hai.txt
+uv run rag status > artifacts/status-may-thu-hai.txt
 ```
 
 Dừng server trước khi copy file SQLite:
@@ -235,12 +244,12 @@ Kèm theo một ghi chú ngắn:
 
 ## 9. Cách gom trên máy gốc
 
-Máy gốc gom bằng lệnh `rag index merge`. Hai máy phải dùng cùng `configs/models.local.yaml`.
+Máy gốc gom bằng lệnh `rag index merge`. Hai máy phải dùng cùng `configs/models.yaml`.
 
 Điều kiện gom:
 
-- Hai chỉ mục cùng `index_id` của `qwen3-embedding-0.6b`.
-- Máy gốc đã chạy xong IT001, IT004 và IT005, đồng thời vẫn giữ IT002 và IT003.
+- Hai chỉ mục cùng `index_id` của `google/gemini-embedding-2`.
+- Máy gốc đã embedding xong IT001, IT002, IT003, IT004 và IT005 bằng Gemini. Vector cũ của IT002 và IT003 không được tính.
 - Gói gửi về nằm trong một thư mục, ví dụ `incoming/artifacts/`, gồm `index.sqlite` và các thư mục ảnh, caption, ASR.
 
 Trên máy gốc, đặt gói nhận được tại `incoming/artifacts/`, rồi kiểm tra trước:
@@ -248,7 +257,6 @@ Trên máy gốc, đặt gói nhận được tại `incoming/artifacts/`, rồi
 ```bash
 uv run rag index merge \
   --from incoming/artifacts \
-  --models configs/models.local.yaml \
   --course IT007 --course IT012 --course MA003 --course MA004 --course MA006 \
   --dry-run
 ```
@@ -258,7 +266,6 @@ Nếu bước kiểm tra không báo lỗi, gom thật:
 ```bash
 uv run rag index merge \
   --from incoming/artifacts \
-  --models configs/models.local.yaml \
   --course IT007 --course IT012 --course MA003 --course MA004 --course MA006
 ```
 
@@ -266,13 +273,12 @@ Lệnh này sao lưu chỉ mục hiện tại vào `artifacts/backups/`, thay c�
 
 Sau khi gom:
 
-1. Chạy `uv run rag status --models configs/models.local.yaml` trên máy gốc. Cả 10 môn phải có vector.
-2. Chỉ sau bước này mới sinh câu hỏi và chạy đánh giá.
+1. Chạy `uv run rag status` trên máy gốc. Cả 10 môn phải có vector Gemini.
+2. Chỉ sau bước này mới sinh câu hỏi và chạy đánh giá. Judge `openai/gpt-5.4-nano` dùng cùng `OPEN_ROUTER_API_KEY`.
 3. Lệnh đánh giá phải truyền đủ 10 môn:
 
 ```bash
 uv run rag eval \
-  --models configs/models.local.yaml \
   --course IT001 --course IT002 --course IT003 --course IT004 --course IT005 \
   --course IT007 --course IT012 --course MA003 --course MA004 --course MA006 \
   --questions eval/data/qa_1100.jsonl \

@@ -1,5 +1,7 @@
 # Lưới đánh giá Option A: 4 cấu hình truy vấn × 3 model sinh = 12 tổ hợp.
-# Model được tham chiếu bằng tên role trong configs/models.yaml, nên đổi model không cần sửa file này.
+# Model được tham chiếu bằng tên role trong configs/models.yaml.
+# Embedding google/gemini-embedding-2 qua OpenRouter, reranker qwen3-reranker-0.6b,
+# generator Qwen3.5 0.8B/2B/4B, judge openai/gpt-5.4-nano qua OpenRouter.
 models_file: configs/models.yaml
 questions: eval/data/qa_1100.jsonl
 retrieval: [R1_bm25, R2_dense, R3_hybrid, R4_hybrid_rerank]

@@ -1,6 +1,16 @@
 # Option A: ưu tiên chất lượng
 
-Hệ thống RAG đa phương thức cho 10+ môn UIT, viết bằng Python + LangChain/LangGraph. Mọi model chạy qua API, chọn theo chất lượng đa ngôn ngữ trước giá. Đánh giá trên 1.100 câu (1.000 trong phạm vi + 100 ngoài phạm vi), gồm hai phần:
+Cập nhật model sau thực nghiệm ban đầu, ngày 26/12/2026. Bộ đang chạy nằm ở `configs/models.yaml` và được mọi bước pipeline dùng:
+
+- Embedding: `google/gemini-embedding-2` qua OpenRouter
+- Reranker: `qwen3-reranker-0.6b`
+- Generator nhỏ / vừa / lớn: Qwen3.5-0.8B / Qwen3.5-2B / Qwen3.5-4B, chạy local
+- LLM judge: `openai/gpt-5.4-nano` qua OpenRouter
+- Caption, viết câu hỏi và nhận dạng giọng nói vẫn dùng Qwen3.5-4B local và whisper-large-v3-turbo local
+
+Phần mô tả model API bên dưới là kế hoạch ban đầu. Khi hai chỗ khác nhau, lấy bộ model ở trên.
+
+Hệ thống RAG đa phương thức cho 10+ môn UIT, viết bằng Python + LangChain/LangGraph. Đánh giá trên 1.100 câu (1.000 trong phạm vi + 100 ngoài phạm vi), gồm hai phần:
 
 - Phần truy vấn: 4 cấu hình, đánh giá theo top-K.
 - Phần LLM trả lời: đánh giá bằng LLM judge trên lưới đầy đủ 4 cấu hình truy vấn × 3 model sinh (12 tổ hợp).

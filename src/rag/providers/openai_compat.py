@@ -145,40 +145,96 @@ class OpenAICompatibleEmbedder:
         self.query_template: str = params.get("query_template", "{text}")
         self.document_template: str = params.get("document_template", "{text}")
         self.send_dimensions = bool(params.get("send_dimensions", False))
-        self.supports_images = False
+        self.supports_images = bool(params.get("supports_images", False))
+        self.image_batch_size = int(params.get("image_batch_size", 6))
 
     async def aembed_queries(self, texts: Sequence[str]) -> list[list[float]]:
         return await self._embed([self.query_template.format(text=t) for t in texts])
 
     async def aembed_documents(self, items: Sequence[EmbedInput]) -> list[list[float]]:
-        texts = []
-        for item in items:
-            if item.text is None:
-                raise ValueError(
-                    f"{self.spec.model} chỉ nhúng được văn bản; đơn vị ảnh cần caption"
+        if not self.supports_images:
+            texts = []
+            for item in items:
+                if item.text is None:
+                    raise ValueError(
+                        f"{self.spec.model} chỉ nhúng được văn bản; đơn vị ảnh cần caption"
+                    )
+                texts.append(
+                    self.document_template.format(text=item.text, title=item.title or "none")
                 )
-            texts.append(self.document_template.format(text=item.text, title=item.title or "none"))
-        return await self._embed(texts)
+            return await self._embed(texts)
 
-    async def _embed(self, texts: list[str]) -> list[list[float]]:
+        vectors: list[list[float] | None] = [None] * len(items)
+        text_only = [i for i, item in enumerate(items) if item.image is None]
+        with_image = [i for i, item in enumerate(items) if item.image is not None]
+        for start in range(0, len(text_only), self.batch_size):
+            batch = text_only[start : start + self.batch_size]
+            fresh = await self._embed([self._document_text(items[i]) for i in batch])
+            for i, vector in zip(batch, fresh, strict=True):
+                vectors[i] = vector
+        for start in range(0, len(with_image), self.image_batch_size):
+            batch = with_image[start : start + self.image_batch_size]
+            fresh = await self._embed([self._multimodal_input(items[i]) for i in batch])
+            for i, vector in zip(batch, fresh, strict=True):
+                vectors[i] = vector
+        return vectors  # type: ignore[return-value]
+
+    def _document_text(self, item: EmbedInput) -> str:
+        if item.text is None:
+            raise ValueError(f"{self.spec.model} nhận đơn vị không có chữ và không có ảnh")
+        return self.document_template.format(text=item.text, title=item.title or "none")
+
+    def _multimodal_input(self, item: EmbedInput) -> dict[str, Any]:
+        if item.image is None:
+            raise ValueError("Đầu vào đa phương thức cần ảnh")
+        encoded = base64.b64encode(item.image.data).decode("ascii")
+        content: list[dict[str, Any]] = [
+            {
+                "type": "image_url",
+                "image_url": {"url": f"data:{item.image.mime_type};base64,{encoded}"},
+            }
+        ]
+        if item.text:
+            content.append({"type": "text", "text": self._document_text(item)})
+        return {"content": content}
+
+    async def _embed(self, inputs: list[Any]) -> list[list[float]]:
+        extra = {"dimensions": self.dim} if self.send_dimensions else {}
+        vectors: list[list[float]] = []
+        for start in range(0, len(inputs), self.batch_size):
+            batch = inputs[start : start + self.batch_size]
+            vectors += await self._embed_batch(batch, extra)
+        if vectors and len(vectors[0]) != self.dim:
+            got, model = len(vectors[0]), self.spec.model
+            raise RuntimeError(f"{model} trả về vector {got} chiều, config ghi {self.dim}")
+        return vectors
+
+    async def _embed_batch(self, batch: list[Any], extra: dict[str, Any]) -> list[list[float]]:
+        if any(isinstance(item, dict) for item in batch):
+            return await self._embed_batch_http(batch, extra)
         client = AsyncOpenAI(
             base_url=self.base_url,
             api_key=self.provider.require_api_key(),
             timeout=self.provider.timeout_s,
             max_retries=self.provider.max_retries,
         )
-        extra = {"dimensions": self.dim} if self.send_dimensions else {}
-        vectors: list[list[float]] = []
-        for start in range(0, len(texts), self.batch_size):
-            async with self.limiter:
-                response = await client.embeddings.create(
-                    model=self.spec.model, input=texts[start : start + self.batch_size], **extra
-                )
-            vectors += [d.embedding for d in sorted(response.data, key=lambda d: d.index)]
-        if vectors and len(vectors[0]) != self.dim:
-            got, model = len(vectors[0]), self.spec.model
-            raise RuntimeError(f"{model} trả về vector {got} chiều, config ghi {self.dim}")
-        return vectors
+        async with self.limiter:
+            response = await client.embeddings.create(model=self.spec.model, input=batch, **extra)
+        return [d.embedding for d in sorted(response.data, key=lambda d: d.index)]
+
+    async def _embed_batch_http(self, batch: list[Any], extra: dict[str, Any]) -> list[list[float]]:
+        import httpx
+
+        payload = {"model": self.spec.model, "input": batch, "encoding_format": "float", **extra}
+        headers = {"Authorization": f"Bearer {self.provider.require_api_key()}"}
+        async with self.limiter, httpx.AsyncClient(timeout=self.provider.timeout_s) as client:
+            response = await client.post(
+                f"{self.base_url.rstrip('/')}/embeddings", headers=headers, json=payload
+            )
+            response.raise_for_status()
+            body = response.json()
+        rows = sorted(body["data"], key=lambda row: row["index"])
+        return [list(row["embedding"]) for row in rows]
 
 
 @register("asr", *OPENAI_ASR_KINDS)

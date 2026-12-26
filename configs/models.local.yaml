@@ -1,4 +1,5 @@
 # Profile offline để test code: không tốn tiền, không cần API key.
+# Không còn là cấu hình mặc định. Bộ model đang dùng nằm ở configs/models.yaml.
 # Chuẩn bị:  uv run rag local download && uv run rag local serve
 # Dùng:      RAG_MODELS_FILE=configs/models.local.yaml uv run rag models check
 #

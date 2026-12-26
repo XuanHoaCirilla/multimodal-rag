@@ -23,6 +23,10 @@ DEFAULT_MODELS_FILE = PROJECT_ROOT / "configs" / "models.yaml"
 Capability = Literal["chat", "embed", "rerank", "asr"]
 
 _ENV_REF = re.compile(r"\$\{([A-Za-z0-9_]+)(?::-([^}]*))?\}")
+_KEY_ALIASES = {
+    "OPENROUTER_API_KEY": ("OPENROUTER_API_KEY", "OPEN_ROUTER_API_KEY"),
+    "OPEN_ROUTER_API_KEY": ("OPEN_ROUTER_API_KEY", "OPENROUTER_API_KEY"),
+}
 _CAPABILITY_BY_PREFIX: dict[str, Capability] = {
     "embedding": "embed",
     "reranker": "rerank",
@@ -43,14 +47,21 @@ class ProviderConfig(BaseModel):
     max_retries: int = 5
 
     def api_key(self) -> str | None:
-        return os.environ.get(self.api_key_env) if self.api_key_env else None
+        if not self.api_key_env:
+            return None
+        for name in _KEY_ALIASES.get(self.api_key_env, (self.api_key_env,)):
+            value = os.environ.get(name)
+            if value:
+                return value
+        return None
 
     def require_api_key(self) -> str:
         if not self.api_key_env:
             return "no-key"  # local servers (llama.cpp, MLX) need no authentication
         key = self.api_key()
         if not key:
-            raise RuntimeError(f"Thiếu biến môi trường {self.api_key_env} (xem .env.example)")
+            names = " hoặc ".join(_KEY_ALIASES.get(self.api_key_env, (self.api_key_env,)))
+            raise RuntimeError(f"Thiếu biến môi trường {names} (xem .env.example)")
         return key
 
 
@@ -133,10 +144,16 @@ def resolve_models_file(path: str | Path | None = None) -> Path:
     return candidate if candidate.is_absolute() else PROJECT_ROOT / candidate
 
 
+def load_env() -> None:
+    """Load repo keys. Root .env wins over docs/.env when both define the same name."""
+    load_dotenv(PROJECT_ROOT / ".env")
+    load_dotenv(PROJECT_ROOT / "docs" / ".env", override=False)
+
+
 def load_models_config(
     path: str | Path | None = None, overrides: list[str] | None = None
 ) -> ModelsConfig:
-    load_dotenv(PROJECT_ROOT / ".env")
+    load_env()
     file = resolve_models_file(path)
     data = yaml.safe_load(file.read_text(encoding="utf-8")) or {}
     for override in overrides or []:

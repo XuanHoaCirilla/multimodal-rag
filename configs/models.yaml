@@ -1,103 +1,103 @@
-# Option A: ưu tiên chất lượng (docs/plan-option-A-chat-luong.md)
+# Bộ model đang dùng cho ingest, caption, embedding, truy xuất, sinh câu trả lời và đánh giá.
 #
-# Mỗi khâu của pipeline gọi model theo tên role. Muốn đổi model ở khâu nào thì sửa role đó:
+# Mỗi khâu gọi model theo tên role. Muốn đổi model ở khâu nào thì sửa role đó:
 #   - cùng provider, khác model: sửa `model`
 #   - đổi nhà cung cấp: sửa `provider` (phải có trong mục providers)
-#   - thử nhanh không sửa file: uv run rag models show --set roles.judge.model=gpt-6.2-sol
-# Đổi cả bộ cấu hình: RAG_MODELS_FILE=configs/models.option-b.yaml
+#   - thử nhanh không sửa file: uv run rag models show --set roles.judge.model=gpt-5.4-nano
+# Profile offline cũ: RAG_MODELS_FILE=configs/models.local.yaml
 
 providers:
-  google:
-    kind: gemini
-    api_key_env: GEMINI_API_KEY
-    openai_base_url: https://generativelanguage.googleapis.com/v1beta/openai/
-    max_concurrency: 16
-  deepinfra:
-    kind: deepinfra
-    api_key_env: DEEPINFRA_API_KEY
-    base_url: https://api.deepinfra.com/v1
-    openai_base_url: https://api.deepinfra.com/v1/openai
-    max_concurrency: 32
   openrouter:
     kind: openai_compatible
-    api_key_env: OPENROUTER_API_KEY
+    api_key_env: OPEN_ROUTER_API_KEY
     openai_base_url: https://openrouter.ai/api/v1
-    max_concurrency: 16
-  openai:
+    max_concurrency: 8
+    timeout_s: 180
+  local_small:
     kind: openai_compatible
-    api_key_env: OPENAI_API_KEY
-    openai_base_url: https://api.openai.com/v1
-    max_concurrency: 16
-    timeout_s: 600  # flex tier có thể xếp hàng lâu
-  groq:
+    openai_base_url: http://127.0.0.1:8081/v1
+    max_concurrency: 2
+    timeout_s: 300
+  local_medium:
     kind: openai_compatible
-    api_key_env: GROQ_API_KEY
-    openai_base_url: https://api.groq.com/openai/v1
+    openai_base_url: http://127.0.0.1:8082/v1
+    max_concurrency: 2
+    timeout_s: 300
+  local_large:
+    kind: openai_compatible
+    openai_base_url: http://127.0.0.1:8083/v1
+    max_concurrency: 2
+    timeout_s: 300
+  local_rerank:
+    kind: rerank_api
+    base_url: http://127.0.0.1:8091/v1/rerank
     max_concurrency: 4
+  local_mlx:
+    kind: mlx_whisper
+    max_concurrency: 1
 
 aliases:
-  generator: generators.medium  # model sinh mặc định của bản demo
+  generator: generators.medium
 
 roles:
   embedding:
-    provider: google
-    model: gemini-embedding-2
+    provider: openrouter
+    model: google/gemini-embedding-2
     params:
       dim: 1536
-      batch_size: 100
+      batch_size: 32
+      send_dimensions: true
+      supports_images: true
+      image_batch_size: 6
       # gemini-embedding-2 không nhận task_type; nhiệm vụ được ghi vào đầu vào
       query_template: "task: question answering | query: {text}"
       document_template: "title: {title} | text: {text}"
 
   reranker:
-    provider: deepinfra
-    model: Qwen/Qwen3-Reranker-8B
+    provider: local_rerank
+    model: qwen3-reranker-0.6b
     params:
       top_n: 8
-      instruction: "Given a student's question about course materials, retrieve passages that answer it"
 
   generators:
     small:
-      provider: deepinfra
-      model: Qwen/Qwen3.5-4B
-      params: &qwen_deepinfra
+      provider: local_small
+      model: qwen3.5-0.8b
+      params: &local_chat
         temperature: 0
         max_tokens: 1024
-        # tắt thinking để 3 cỡ model so sánh công bằng; xác nhận bằng `rag models check`
         extra_body: {chat_template_kwargs: {enable_thinking: false}}
     medium:
-      provider: deepinfra
-      model: Qwen/Qwen3.5-27B
-      params: *qwen_deepinfra
+      provider: local_medium
+      model: qwen3.5-2b
+      params: *local_chat
     large:
-      provider: openrouter
-      model: qwen/qwen3.5-122b-a10b  # kiểm tra slug trên OpenRouter khi tạo key
-      params:
-        temperature: 0
-        max_tokens: 1024
-        extra_body: {reasoning: {enabled: false}}
+      provider: local_large
+      model: qwen3.5-4b
+      params: *local_chat
 
   judge:
-    provider: openai
-    model: gpt-6.1-terra
+    provider: openrouter
+    model: openai/gpt-5.4-nano
     params:
-      reasoning_effort: low
-      service_tier: flex
+      max_tokens: 2048
+      extra_body: {reasoning: {effort: low}}
 
   qa_writer:
-    provider: google
-    model: gemini-3.8-flash
+    provider: local_large
+    model: qwen3.5-4b
     params:
       temperature: 0.7
+      max_tokens: 2048
+      extra_body: {chat_template_kwargs: {enable_thinking: false}}
 
   captioner:
-    provider: google
-    model: gemini-3.1-flash-lite
-    params:
-      temperature: 0
+    provider: local_large
+    model: qwen3.5-4b
+    params: *local_chat
 
   asr:
-    provider: groq
-    model: whisper-large-v3-turbo
+    provider: local_mlx
+    model: models/mlx-community/whisper-large-v3-turbo
     params:
       language: vi
